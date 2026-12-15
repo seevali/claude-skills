@@ -480,7 +480,7 @@ o_disp="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/m
 check "agy mc-dispatch reads mc-max-turns 30 from agy/agents/mc-worker-flash.md and records harness agy" jq -e '.cap == 30 and .harness == "agy" and .agent == "mc-worker-flash"' "$T/ragy/W-AGY.dispatch.json"
 check "agy mc-dispatch prints MC_DISPATCH header" [ "$o_disp" = "MC_DISPATCH=$T/ragy/W-AGY.dispatch.json" ]
 o_run="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
-check "agy mc-run dry-run builds expected agy -p command" bash -c 'o="$1"; for w in "cd '"$WT"' && " "agy -p" "MC_DISPATCH='"$T"'/ragy/W-AGY.dispatch.json" "--agent mc-worker-flash" "--model flash" "--output-format json" "--disable-slash-commands" "--dangerously-skip-permissions" "W-AGY.run.json"; do printf "%s" "$o" | grep -qF -- "$w" || exit 1; done' _ "$o_run"
+check "agy mc-run dry-run builds expected agy -p command" bash -c 'o="$1"; for w in "cd '"$WT"' && " "agy -p" "MC_DISPATCH='"$T"'/ragy/W-AGY.dispatch.json" "--agent mc-worker-flash" "--output-format json" "--disable-slash-commands" "--dangerously-skip-permissions" "W-AGY.run.json"; do printf "%s" "$o" | grep -qF -- "$w" || exit 1; done; ! printf "%s" "$o" | head -1 | grep -qF -- "--model"' _ "$o_run"
 
 # mc-install-agents.sh --harness agy
 printf '#!/usr/bin/env bash\ncat "$FAKE_AGY_PLUGIN_LIST"\n' > "$T/fakebin/agy"; chmod +x "$T/fakebin/agy"

@@ -48,7 +48,7 @@ agy_shipped="$(mc_norm_path "$script_dir/../agy/agents")/$name.md"
 agy_global="$(mc_agy_config_dir)/agents/$name.md"
 
 resolve_agy_def() {
-  for d in "$agy_shipped" "$agy_global" "$PWD/.agents/agents/$name.md" "$wt/.agents/agents/$name.md"; do
+  for d in "$wt/.agents/agents/$name.md" "$PWD/.agents/agents/$name.md" "$agy_global" "$agy_shipped"; do
     [ -f "$d" ] && { printf '%s' "$d"; return 0; }
   done
   return 1
@@ -92,7 +92,7 @@ prompt="MC_DISPATCH=$disp
 Read the brief at $brief and work it."
 if [ "$harness" = "agy" ]; then
   cmd=(agy -p "$prompt" --agent "$agent")
-  [ -n "$model" ] && cmd+=(--model "$model")
+  case "$model" in ""|inherit|flash|flash_lite|pro) ;; *) cmd+=(--model "$model") ;; esac
   [ -n "$effort" ] && cmd+=(--effort "$effort")
   cmd+=(--output-format json --disable-slash-commands --dangerously-skip-permissions)
 else

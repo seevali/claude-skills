@@ -3,7 +3,7 @@ name: mc-worker-pro
 description: Mission-command labor worker (implementation, refutation). Dispatched by the conductor only, with a brief on disk.
 model: pro
 excludeDefaultComponents: true
-mainAgent: false
+mainAgent: true
 subagent: true
 tools: [read_file, edit_file, write_file, run_command]
 ---

@@ -3,7 +3,7 @@ name: mc-worker-flash
 description: Mission-command fast-tier worker (reading, inventory, mechanical edits, doc refreshes). Dispatched by the conductor only.
 model: flash
 excludeDefaultComponents: true
-mainAgent: false
+mainAgent: true
 subagent: true
 tools: [read_file, edit_file, write_file, run_command]
 ---
