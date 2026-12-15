@@ -7,7 +7,8 @@
 # agents/mc-worker-sonnet.md to the agents/ folder of Claude Code's config
 # directory ($CLAUDE_CONFIG_DIR, else ~/.claude), replacing the literal
 # ${CLAUDE_PLUGIN_ROOT} (set only under a plugin) with this skill's absolute
-# root. With --harness agy, copies agy/agents/*.md into $(mc_agy_config_dir)/agents/.
+# root. With --harness agy, copies agy/agents/*.md into $(mc_agy_config_dir)/agents/
+# and injects hooks: - <root>/hooks.json into frontmatter if not already present.
 # Refuses when `<claude|agy> plugin list` already shows the plugin and refuses
 # to overwrite an existing file; --force overrides both.
 set -euo pipefail
@@ -53,8 +54,17 @@ if [ "$harness" = "agy" ]; then
   mkdir -p "$dest"
   for src in "${src_files[@]}"; do
     n="${src##*/}"
-    sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" > "$dest/$n"
-    printf 'wrote %s (hooks at %s/scripts/mc-hook.sh)\n' "$dest/$n" "$root"
+    sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" \
+      | awk -v hfile="$root/hooks.json" '
+          NR==1 && $0=="---" { in_fm=1 }
+          in_fm && NR>1 && /^hooks:/ { has_hooks=1 }
+          in_fm && NR>1 && $0=="---" {
+            if (!has_hooks) { printf "hooks:\n  - %s\n", hfile }
+            in_fm=0
+          }
+          { print }
+        ' > "$dest/$n"
+    printf 'wrote %s (hooks: %s/hooks.json)\n' "$dest/$n" "$root"
   done
   exit 0
 fi

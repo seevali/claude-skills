@@ -487,5 +487,87 @@ printf '#!/usr/bin/env bash\ncat "$FAKE_AGY_PLUGIN_LIST"\n' > "$T/fakebin/agy"; 
 : > "$T/agy-pl-no.txt"
 check "agy mc-install-agents installs mc-worker-pro.md and mc-worker-flash.md into AGY_CONFIG_DIR/agents" bash -c "PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-no.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg' bash '$S/mc-install-agents.sh' --harness agy >/dev/null && [ -f '$T/agycfg/agents/mc-worker-pro.md' ] && [ -f '$T/agycfg/agents/mc-worker-flash.md' ]"
 
+# AGY regression tests
+# 1. mc-reserve.sh: toolCall.args.Cwd pointing to another repo is denied even when .cwd is worktree; git -C <worktree> with foreign Cwd is allowed
+WT="$(mk_wt)"; OTHER_WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"
+agy_pre_cwd() {
+  jq -nc --arg d "$DISP" --arg wt "$WT" --arg tn "$1" --argjson args "$2" \
+    '{conversationId:"agy-res-cwd",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:35,cwd:$wt,toolCall:{name:$tn,args:$args}}' \
+    | bash "$S/mc-hook.sh" reserve
+}
+o_cwd_deny="$(agy_pre_cwd run_command "$(jq -nc --arg c "$OTHER_WT" '{CommandLine:"git status",Cwd:$c}')")"
+check "agy reserve denies run_command when toolCall.args.Cwd points to another repo even if .cwd is worktree" jq -e '.decision == "deny" and (.reason | startswith("[mc] Reserve:"))' <<< "$o_cwd_deny"
+check "agy reserve allows git -C <worktree> even when toolCall.args.Cwd points to another repo" empty "$(agy_pre_cwd run_command "$(jq -nc --arg cl "git -C $WT status" --arg c "$OTHER_WT" '{CommandLine:$cl,Cwd:$c}')")"
+
+# 2. mc-stop-gate.sh: continuationActive: true without prior block still blocks, then subsequent continuationActive: true releases
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"; RF="$(dirname "$DISP")/ret.md"; placeholder "$RF"
+o_cont1="$(jq -nc --arg d "$DISP" '{conversationId:"agy-st-cont",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),continuationActive:true}' | bash "$S/mc-hook.sh" stop-gate)"
+check "agy stop gate still blocks on continuationActive: true without prior block marker" jq -e '.decision == "continue" and (.reason | contains("empty or placeholder"))' <<< "$o_cont1"
+o_cont2="$(jq -nc --arg d "$DISP" '{conversationId:"agy-st-cont",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),continuationActive:true}' | bash "$S/mc-hook.sh" stop-gate)"
+check "agy stop gate releases on subsequent continuationActive: true after prior block" bash -c '[ -z "$1" ] && grep -q "stop-gate released, still unlanded" "$2"' _ "$o_cont2" "$DISP.gauge"
+
+# 3. mc-stop-gate.sh + mc-land.sh: abnormal terminationReason logs stop-gate released, still unlanded and records ended=unlanded; cap event with turns < cap records ended=cap
+for tr_reason in ERROR USER_CANCELED; do
+  WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy","cap":40,"reserve":6}')"; RF="$(dirname "$DISP")/ret.md"; placeholder "$RF"
+  printf 'turns=5 cap=40 reserve_at=35 updated=2026-01-01T00:00:00Z\n' > "$DISP.gauge"
+  o_tr="$(jq -nc --arg cid "agy-st-$tr_reason" --arg d "$DISP" --arg tr "$tr_reason" '{conversationId:$cid,lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),terminationReason:$tr}' | bash "$S/mc-hook.sh" stop-gate)"
+  check "agy stop gate on $tr_reason exits silently and logs stop-gate released, still unlanded" bash -c '[ -z "$1" ] && grep -q "stop-gate released, still unlanded" "$2"' _ "$o_tr" "$DISP.gauge"
+  bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+  check "agy mc-land records ended=unlanded after $tr_reason release" bash -c "awk -F'\t' 'NR==2 && \$7==\"unlanded\"' '$(dirname "$DISP")/outcomes.tsv' | grep -q ."
+done
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy","cap":10,"reserve":3}')"; RF="$(dirname "$DISP")/ret.md"; filled "$RF"
+printf 'turns=7 cap=10 reserve_at=8 updated=2026-01-01T00:00:00Z\nevent: 2026-01-01T00:00:00Z cap 11\n' > "$DISP.gauge"
+bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+check "agy mc-land records ended=cap when cap event exists even if turns < cap" bash -c "awk -F'\t' 'NR==2 && \$7==\"cap\"' '$(dirname "$DISP")/outcomes.tsv' | grep -q ."
+
+# 4. mc-gauge.sh: large .result (> 150 KiB) emits valid overwriteResult without ARG_MAX failure
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"
+jq -nc --arg d "$DISP" '{conversationId:"agy-g-big",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:2,result:("x" * 170000)}' | bash "$S/mc-hook.sh" gauge > "$T/agy_big_g.out"
+check "agy mc-gauge handles large .result (>150 KiB) without ARG_MAX failure" jq -e '(.overwriteResult | length > 170000) and (.overwriteResult | contains("turn 3 of 40"))' "$T/agy_big_g.out"
+
+# 5. mc-hook-lib.sh: mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in < 100 ms
+check "agy mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in <100ms" bash -c '
+  . "'"$S"'/mc-hook-lib.sh"
+  MC_IN="{\"conversationId\":\"agy-stale-lock\"}"
+  f="$(mc_turn_counter_file)"
+  mkdir -p "$(dirname "$f")"
+  printf "2\n" > "$f"
+  (exit 0) & dead_pid=$!; wait "$dead_pid"
+  mkdir -p "$f.lock"
+  printf "pid=%s\nts=%s\n" "$dead_pid" "$(date +%s)" > "$f.lock/meta"
+  t0="$(date +%s%3N)"
+  n="$(mc_turn_counter_inc)"
+  t1="$(date +%s%3N)"
+  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 100 ]
+'
+
+# 6. mc-dispatch.sh without --harness rejects mc-worker-flash (exit 2)
+WT="$(mk_wt)"
+check "mc-dispatch without --harness rejects mc-worker-flash (exit 2)" bash -c "cd '$P' && HOME='$T/emptyhome' CLAUDE_CONFIG_DIR='$T/emptyclaude' AGY_CONFIG_DIR='$T/emptyagy' bash '$S/mc-dispatch.sh' --unit W-NOH --agent mc-worker-flash --worktree '$WT' --return '$T/rnoh/W-NOH.md' --out '$T/rnoh/W-NOH.dispatch.json' 2>/dev/null; [ \$? -eq 2 ]"
+
+# 7. mc-run.sh permission_mode mapping & error cap non-exit-3
+jq '.permission_mode = "acceptEdits"' "$T/ragy/W-AGY.dispatch.json" > "$T/ragy/W-AGY-ae.dispatch.json"
+o_ae="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run --harness agy "$T/ragy/W-AGY-ae.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "agy mc-run dry-run permission_mode=acceptEdits emits --mode accept-edits without --dangerously-skip-permissions" bash -c 'printf "%s" "$1" | grep -qF -- "--mode accept-edits" && ! printf "%s" "$1" | grep -qF -- "--dangerously-skip-permissions"' _ "$o_ae"
+
+jq '.permission_mode = "plan"' "$T/ragy/W-AGY.dispatch.json" > "$T/ragy/W-AGY-plan.dispatch.json"
+o_plan="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run --harness agy "$T/ragy/W-AGY-plan.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "agy mc-run dry-run permission_mode=plan emits --mode plan without --dangerously-skip-permissions" bash -c 'printf "%s" "$1" | grep -qF -- "--mode plan" && ! printf "%s" "$1" | grep -qF -- "--dangerously-skip-permissions"' _ "$o_plan"
+
+mkdir -p "$T/fakebin_run"
+printf '%s\n' '#!/usr/bin/env bash' 'echo '\''{"status":"success","turns":2}'\''' > "$T/fakebin_run/agy"; chmod +x "$T/fakebin_run/agy"
+DISP_EC="$(mk_disp "$WT" '{"unit":"W-ERRCAP","harness":"agy"}')"
+printf 'turns=2 cap=40 reserve_at=35 updated=2026-01-01T00:00:00Z\nevent: 2026-01-01T00:00:00Z error cap: turns or cap unknown\n' > "$DISP_EC.gauge"
+check "agy mc-run with error cap in .gauge exits 0 (not 3)" bash -c "PATH='$T/fakebin_run:$PATH' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/emptyagy' bash '$S/mc-run.sh' --harness agy '$DISP_EC' mc-worker-flash '$T/brief.md' >/dev/null"
+
+# 8. mc-install-agents.sh --harness agy injects hooks: pointing to hooks.json in copied frontmatter
+check "agy mc-install-agents injects hooks pointing to hooks.json in copied frontmatter" bash -c '
+  for f in "'"$T"'/agycfg/agents/mc-worker-pro.md" "'"$T"'/agycfg/agents/mc-worker-flash.md"; do
+    fm="$(awk '\''NR==1 && $0=="---"{f=1;next} f && $0=="---"{exit} f{print}'\'' "$f")"
+    printf "%s\n" "$fm" | grep -q "^hooks:" || exit 1
+    printf "%s\n" "$fm" | grep -qF "'"$ROOT"'/hooks.json" || exit 1
+  done
+'
+
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]

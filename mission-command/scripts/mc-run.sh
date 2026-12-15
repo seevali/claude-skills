@@ -54,20 +54,7 @@ resolve_agy_def() {
   return 1
 }
 
-if [ -z "$harness" ]; then
-  if [ -f "$shipped" ] || [ -f "$global" ]; then
-    harness=claude
-  else
-    for d in "$PWD/.claude/agents/$agent.md" "$wt/.claude/agents/$agent.md"; do
-      [ -f "$d" ] && die "'$agent' is defined only at $d; a headless run cannot see project definitions — run scripts/mc-install-agents.sh to install it at $global"
-    done
-    if resolve_agy_def >/dev/null; then
-      harness=agy
-    else
-      die "no agent definition for '$agent' at $global; run scripts/mc-install-agents.sh to install the shipped ones"
-    fi
-  fi
-fi
+[ -n "$harness" ] || harness=claude
 
 if [ "$harness" = "agy" ]; then
   def="$(resolve_agy_def)" || die "no agent definition for '$agent' in agy/agents, $(mc_agy_config_dir)/agents, or .agents/agents"
@@ -94,7 +81,14 @@ if [ "$harness" = "agy" ]; then
   cmd=(agy -p "$prompt" --agent "$agent")
   case "$model" in ""|inherit|flash|flash_lite|pro) ;; *) cmd+=(--model "$model") ;; esac
   [ -n "$effort" ] && cmd+=(--effort "$effort")
-  cmd+=(--output-format json --disable-slash-commands --dangerously-skip-permissions)
+  cmd+=(--output-format json --disable-slash-commands)
+  case "$mode" in
+    bypassPermissions|dontAsk) cmd+=(--dangerously-skip-permissions) ;;
+    acceptEdits|accept-edits)  cmd+=(--mode accept-edits) ;;
+    plan)                      cmd+=(--mode plan) ;;
+    default|auto)              cmd+=(--mode auto) ;;
+    *)                         die "unsupported permission_mode for agy: $mode" ;;
+  esac
 else
   cmd=(claude -p "$prompt" --agent "$agent" --max-turns "$cap")
   [ -n "$effort" ] && cmd+=(--effort "$effort")
@@ -116,11 +110,19 @@ fi
 ( cd "$wt" && "${cmd[@]}" < /dev/null ) > "$out"
 rc=$?
 if [ "$harness" = "agy" ]; then
+  cid="$(jq -r '.conversation_id // empty' "$out" 2>/dev/null)"
+  if [ -n "$cid" ]; then
+    safe_cid="$(printf '%s' "$cid" | tr -c 'A-Za-z0-9._-' '_')"
+    rm -rf "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.turns" \
+           "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.turns.lock" \
+           "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.stop_blocked" \
+           "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.dispatch" 2>/dev/null || true
+  fi
   status="$(jq -r '.status // .subtype // empty' "$out" 2>/dev/null)"
   turns="$(jq -r '.num_turns // .turns // empty' "$out" 2>/dev/null)"
   gauge="$(head -1 "$disp.gauge" 2>/dev/null)"
   printf '[mc-run] %s: status=%s turns=%s gauge: %s\n' "$unit" "${status:-unknown}" "${turns:-?}" "${gauge:-none}"
-  if [ "$status" = "error_max_turns" ] || grep -qE '^event: .* cap([[:space:]:]|$)' "$disp.gauge" 2>/dev/null; then
+  if [ "$status" = "error_max_turns" ] || grep -qE '^event: [^ ]+ cap [0-9]+$' "$disp.gauge" 2>/dev/null; then
     exit 3
   fi
   [ "$rc" -eq 0 ] || exit "$rc"

@@ -29,14 +29,14 @@ Cache reads are cheaper than fresh input but not free, and plan meters count the
 |---|---|---|
 |Tiers|Haiku/Sonnet/Opus|flash_lite/flash/pro|
 |Fleet|Agent, Workflows|invoke_subagent, run_workflow|
-|Scout|mc-worker-sonnet|research (read-only)|
+|Scout|mc-worker-sonnet|mc-worker-flash / AGY research (built-in, unguarded)|
 |Return|file/schema|agent(schema=...)/file|
 |Lean|omitClaudeMd|excludeDefaultComponents (agy/agents/)|
 |Cap|maxTurns|PreInvocation (mc-cap.sh), mc-max-turns|
 |Hygiene|--autocompact 200000, no TaskOutput|/compact, reactive wakeup, no transcript_full.jsonl|
-|CLI/Usage|claude -p, /usage|agy -p --effort, agy usage|
+|CLI/Usage|claude -p, /usage|agy -p --effort (when needed), agy usage|
 
-**AGY:** share/branch workspaces are ephemeral (merge or pass worktree); invoke_subagent lacks effort (pin via agy -p).
+**AGY:** share/branch workspaces are ephemeral (merge or pass worktree); AGY agent frontmatter and invoke_subagent have no `effort` field (pass `agy -p --effort` when needed).
 
 ## The Protocol
 

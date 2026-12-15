@@ -82,12 +82,16 @@ agy plugin validate /path/to/mission-command
 bash mission-command/scripts/mc-install-agents.sh --harness agy
 ```
 
+`mc-install-agents.sh --harness agy` copies `agy/agents/mc-worker-*.md` into `$AGY_CONFIG_DIR/agents/` (else `~/.gemini/config/agents/`) and injects `hooks: [<root>/hooks.json]` into their frontmatter so the landing hooks fire without a plugin install.
+
 **Dispatch and run headless AGY workers:**
 
 ```bash
 bash mission-command/scripts/mc-dispatch.sh --harness agy --unit W-12 --agent mc-worker-pro --worktree /abs/path/to/worktree --return /abs/path/to/W-12.md --out /abs/path/to/W-12.dispatch.json
 bash mission-command/scripts/mc-run.sh --harness agy /abs/path/to/W-12.dispatch.json mc-worker-pro /abs/path/to/W-12.brief.md
 ```
+
+`mc-run.sh --harness agy` omits `--model` for tier aliases (`inherit`/`flash`/`flash_lite`/`pro`) and maps `permission_mode` from the dispatch (`bypassPermissions`/`dontAsk` -> `--dangerously-skip-permissions`, `acceptEdits`/`accept-edits` -> `--mode accept-edits`, `plan` -> `--mode plan`, `default`/`auto` -> `--mode auto`).
 
 In-session AGY conductors spawn workers via `invoke_subagent` (with `Model="pro"` / `"flash"` / `"flash_lite"` or the custom `mc-worker-pro` / `mc-worker-flash` subagents) or `run_workflow`. See [references/landing.md](references/landing.md) for the AGY hook wire protocol and tool mapping.
 

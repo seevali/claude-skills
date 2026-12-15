@@ -62,9 +62,9 @@ if [ -z "$cap" ]; then
     "$(mc_agy_config_dir)/agents/${agent##*:}.md"
   )
   if [ "$harness" = "agy" ]; then
-    defs=("${agy_defs[@]}" "${claude_defs[@]}")
+    defs=("${agy_defs[@]}")
   else
-    defs=("${claude_defs[@]}" "${agy_defs[@]}")
+    defs=("${claude_defs[@]}")
   fi
   for def in "${defs[@]}"; do
     [ -f "$def" ] || continue
@@ -73,7 +73,13 @@ if [ -z "$cap" ]; then
     [ -n "$cap" ] && break
   done
 fi
-[ -n "$cap" ] || die "no maxTurns or mc-max-turns for agent '$agent' in ./.claude/agents, ./.agents/agents, shipped agents, or config dirs, and no --cap"
+if [ -z "$cap" ]; then
+  if [ "$harness" = "agy" ]; then
+    die "no maxTurns or mc-max-turns for agent '$agent' in ./.agents/agents, shipped agy/agents, or $(mc_agy_config_dir)/agents, and no --cap"
+  else
+    die "no maxTurns or mc-max-turns for agent '$agent' in ./.claude/agents, shipped agents, or $(mc_config_dir)/agents, and no --cap"
+  fi
+fi
 case "$cap$reserve" in *[!0-9]*) die "cap and reserve must be integers (cap=$cap reserve=$reserve)" ;; esac
 [ "$reserve" -lt "$cap" ] || die "reserve ($reserve) must be below cap ($cap)"
 

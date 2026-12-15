@@ -32,11 +32,7 @@ main() {
     fi
   fi
   if [ "$(mc_harness)" = "agy" ]; then
-    if printf '%s' "$MC_IN" | jq -e 'has("result") and (.result | type == "string")' >/dev/null 2>&1; then
-      local res
-      res="$(printf '%s' "$MC_IN" | jq -r '.result' 2>/dev/null || true)"
-      jq -nc --arg r "$res" --arg m "$msg" '{overwriteResult: ($r + "\n\n" + $m)}' 2>/dev/null || true
-    fi
+    printf '%s' "$MC_IN" | jq -c --arg m "$msg" 'if has("result") and (.result | type == "string") then {overwriteResult: (.result + "\n\n" + $m)} else empty end' 2>/dev/null || true
   else
     jq -nc --arg m "$msg" '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$m}}' 2>/dev/null || true
   fi

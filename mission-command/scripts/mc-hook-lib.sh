@@ -7,6 +7,7 @@
 MC_IN="${MC_IN:-}"
 MC_TMP="${MC_HOOK_TMP:-/tmp/mc-hooks}"
 MC_DISPATCH_FILE="${MC_DISPATCH_FILE:-}"
+MC_HARNESS="${MC_HARNESS:-}"
 
 # The one path normaliser: every path that is compared or joined goes through it.
 # Git Bash (cygpath present): C:\x\y and C:/x/y become /c/x/y first; then
@@ -37,13 +38,21 @@ mc_agy_config_dir() {
   mc_norm_path "${AGY_CONFIG_DIR:-$HOME/.gemini/config}"
 }
 
+# Detect harness once from $MC_IN, avoiding jq when "conversationId" is absent.
+mc_detect_harness() {
+  case "$MC_IN" in
+    *'"conversationId"'*)
+      if printf '%s' "$MC_IN" | jq -e '.conversationId != null' >/dev/null 2>&1; then
+        MC_HARNESS="agy"; return 0
+      fi ;;
+  esac
+  MC_HARNESS="claude"
+}
+
 # Active harness ("agy" or "claude"), inferred from hook stdin JSON.
 mc_harness() {
-  if printf '%s' "$MC_IN" | jq -e '.conversationId != null' >/dev/null 2>&1; then
-    printf 'agy'
-  else
-    printf 'claude'
-  fi
+  [ -n "${MC_HARNESS:-}" ] || mc_detect_harness
+  printf '%s' "$MC_HARNESS"
 }
 
 # jq present, else one line to $MC_TMP/errors.log (no dispatch can be read
@@ -73,6 +82,8 @@ mc_read_input() {
   if [ -z "${MC_IN_READ:-}" ]; then
     MC_IN="$(cat 2>/dev/null || true)"
     MC_IN_READ=1
+    MC_HARNESS=""
+    mc_detect_harness
   fi
 }
 
@@ -180,17 +191,50 @@ mc_turn_counter_get() {
   case "$n" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$n" ;; esac
 }
 
+# Per-key stop-blocked marker file (used by agy Stop hook mc-stop-gate.sh).
+mc_stop_blocked_file() {
+  local key
+  key="$(mc_key)"
+  [ -n "$key" ] || return 0
+  printf '%s/%s.stop_blocked' "$MC_TMP" "$key"
+}
+
 # Atomically increment the turn counter and print the new integer count.
 mc_turn_counter_inc() {
-  local f lock i=0 got=0 n=0 tmp
+  local f lock i=0 got=0 n=0 tmp now lpid lts line
   f="$(mc_turn_counter_file)"
   [ -n "$f" ] || { printf '0'; return 0; }
   mkdir -p "$MC_TMP" 2>/dev/null || true
   lock="$f.lock"
-  while [ "$i" -lt 50 ]; do
-    if mkdir "$lock" 2>/dev/null; then got=1; break; fi
+  while [ "$i" -lt 10 ]; do
+    if mkdir "$lock" 2>/dev/null; then
+      printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
+      got=1
+      break
+    fi
+    if [ -f "$lock/meta" ]; then
+      lpid=""; lts=""
+      while IFS='=' read -r line; do
+        case "$line" in
+          pid=*) lpid="${line#pid=}" ;;
+          ts=*)  lts="${line#ts=}" ;;
+        esac
+      done < "$lock/meta" 2>/dev/null || true
+      now="$(date +%s 2>/dev/null || printf 0)"
+      case "$lpid" in ''|*[!0-9]*) lpid="" ;; esac
+      case "$lts" in ''|*[!0-9]*) lts="" ;; esac
+      if { [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; } \
+         || { [ -n "$lts" ] && [ $(( now - lts )) -gt 5 ]; }; then
+        rm -rf "$lock" 2>/dev/null || true
+        if mkdir "$lock" 2>/dev/null; then
+          printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
+          got=1
+          break
+        fi
+      fi
+    fi
     i=$(( i + 1 ))
-    sleep 0.01 2>/dev/null || true
+    sleep 0.005 2>/dev/null || true
   done
   if [ -f "$f" ]; then
     n="$(cat "$f" 2>/dev/null || true)"
@@ -199,7 +243,7 @@ mc_turn_counter_inc() {
   n=$(( n + 1 ))
   tmp="$f.$$.tmp"
   printf '%s\n' "$n" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-  [ "$got" = 1 ] && rmdir "$lock" 2>/dev/null || true
+  [ "$got" = 1 ] && rm -rf "$lock" 2>/dev/null || true
   printf '%s' "$n"
 }
 

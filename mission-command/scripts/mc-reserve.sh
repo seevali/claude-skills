@@ -179,7 +179,7 @@ main() {
   mc_require_fields reserve || return 0
   mc_numbers || return 0
   [ "$MC_T" -ge "$MC_S" ] || return 0
-  local tool mode rf reason wt harness cwd
+  local tool mode rf reason wt harness cwd cmd_cwd
   harness="$(mc_harness)"
   wt="$(mc_field worktree)"
   cwd="$(mc_in '.cwd')"
@@ -188,7 +188,17 @@ main() {
     tool="$(mc_in '.toolCall.name')"
     case "$tool" in
       run_command)
-        [ "$mode" = "commit" ] && bash_allowed "$(mc_in '(.toolCall.args.CommandLine // .toolCall.args.command)')" "$wt" "$cwd" && return 0 ;;
+        cmd_cwd="$(mc_in '(.toolCall.args.Cwd // .toolCall.args.cwd)')"
+        if [ -n "$cmd_cwd" ]; then
+          case "$cmd_cwd" in
+            /*|[A-Za-z]:[/\\]*) ;;
+            *) [ -n "$cwd" ] && cmd_cwd="$(mc_norm_path "$cwd")/$cmd_cwd" ;;
+          esac
+          cmd_cwd="$(mc_norm_path "$cmd_cwd")"
+        else
+          cmd_cwd="$cwd"
+        fi
+        [ "$mode" = "commit" ] && bash_allowed "$(mc_in '(.toolCall.args.CommandLine // .toolCall.args.command)')" "$wt" "$cmd_cwd" && return 0 ;;
       read_file|write_file|edit_file|view_file|write_to_file|replace_file_content)
         path_allowed "$(mc_in '(.toolCall.args.Path // .toolCall.args.path // .toolCall.args.TargetFile // .toolCall.args.file_path)')" && return 0 ;;
     esac
