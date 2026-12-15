@@ -91,7 +91,7 @@ bash mission-command/scripts/mc-dispatch.sh --harness agy --unit W-12 --agent mc
 bash mission-command/scripts/mc-run.sh --harness agy /abs/path/to/W-12.dispatch.json mc-worker-pro /abs/path/to/W-12.brief.md
 ```
 
-`mc-run.sh --harness agy` omits `--model` for tier aliases (`inherit`/`flash`/`flash_lite`/`pro`) and maps `permission_mode` from the dispatch (`bypassPermissions`/`dontAsk` -> `--dangerously-skip-permissions`, `acceptEdits`/`accept-edits` -> `--mode accept-edits`, `plan` -> `--mode plan`, `default`/`auto` -> `--mode auto`).
+`mc-run.sh --harness agy` resolves headless model routing via `--model <id>` or `MC_AGY_MODEL_FLASH` / `MC_AGY_MODEL_PRO` / `MC_AGY_MODEL_FLASH_LITE` / `MC_AGY_MODEL` (since `agy -p --agent` ignores frontmatter tier aliases, which apply to `invoke_subagent`), omits `--disable-slash-commands` for `permission_mode=plan`, and maps `permission_mode` from the dispatch (`bypassPermissions`/`dontAsk` -> `--dangerously-skip-permissions`, `acceptEdits`/`accept-edits` -> `--mode accept-edits`, `plan` -> `--mode plan`, `default`/`auto` -> `--mode auto`).
 
 In-session AGY conductors spawn workers via `invoke_subagent` (with `Model="pro"` / `"flash"` / `"flash_lite"` or the custom `mc-worker-pro` / `mc-worker-flash` subagents) or `run_workflow`. See [references/landing.md](references/landing.md) for the AGY hook wire protocol and tool mapping.
 

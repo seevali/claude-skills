@@ -34,9 +34,9 @@ Cache reads are cheaper than fresh input but not free, and plan meters count the
 |Lean|omitClaudeMd|excludeDefaultComponents (agy/agents/)|
 |Cap|maxTurns|PreInvocation (mc-cap.sh), mc-max-turns|
 |Hygiene|--autocompact 200000, no TaskOutput|/compact, reactive wakeup, no transcript_full.jsonl|
-|CLI/Usage|claude -p, /usage|agy -p --effort (when needed), agy usage|
+|CLI/Usage|claude -p, /usage|agy -p --model <id> --effort, agy usage|
 
-**AGY:** share/branch workspaces are ephemeral (merge or pass worktree); AGY agent frontmatter and invoke_subagent have no `effort` field (pass `agy -p --effort` when needed).
+**AGY:** share/branch workspaces are ephemeral (merge or pass worktree); frontmatter/invoke_subagent lack `effort`, and `agy -p` ignores frontmatter tier aliases—pass `--model <id>` / `MC_AGY_MODEL_*` and `--effort`.
 
 ## The Protocol
 

@@ -569,5 +569,51 @@ check "agy mc-install-agents injects hooks pointing to hooks.json in copied fron
   done
 '
 
+# 9. G-A: permission_mode=plan omits --disable-slash-commands while acceptEdits/bypassPermissions keep it
+o_bp="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run --harness agy "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "G-A: agy mc-run plan omits --disable-slash-commands while acceptEdits and bypassPermissions keep it" bash -c '
+  printf "%s" "$1" | grep -qF -- "--mode plan" || exit 1
+  ! printf "%s" "$1" | grep -qF -- "--disable-slash-commands" || exit 1
+  printf "%s" "$2" | grep -qF -- "--disable-slash-commands" || exit 1
+  printf "%s" "$3" | grep -qF -- "--disable-slash-commands" || exit 1
+' _ "$o_plan" "$o_ae" "$o_bp"
+
+# 10. G-B: MC_AGY_MODEL_FLASH env var and --model CLI override
+o_gm="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" MC_AGY_MODEL_FLASH=gemini-4-neon-medium bash "$S/mc-run.sh" --dry-run --harness agy "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "G-B: agy mc-run resolves MC_AGY_MODEL_FLASH into --model and dry-run summary" bash -c '
+  printf "%s" "$1" | head -1 | grep -qF -- "--model gemini-4-neon-medium" && printf "%s" "$1" | grep -qF -- "model=gemini-4-neon-medium"
+' _ "$o_gm"
+o_gmo="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" MC_AGY_MODEL_FLASH=gemini-4-neon-medium bash "$S/mc-run.sh" --dry-run --harness agy --model gemini-4-carbon-medium "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "G-B: agy mc-run --model overrides MC_AGY_MODEL_FLASH" bash -c '
+  printf "%s" "$1" | head -1 | grep -qF -- "--model gemini-4-carbon-medium" && ! printf "%s" "$1" | grep -qF -- "gemini-4-neon-medium"
+' _ "$o_gmo"
+
+# 11. G-D: hooks.json mixed event shape and agy plugin validate check
+check "G-D: agy hooks.json uses flat handlers for PreInvocation/Stop and matcher groups for PreToolUse/PostToolUse" jq -e '
+  (.["mission-command"].PreInvocation | type == "array" and length > 0 and all((has("hooks") | not) and (.type | type == "string" and length > 0) and (.command | type == "string" and length > 0)))
+  and (.["mission-command"].Stop | type == "array" and length > 0 and all((has("hooks") | not) and (.type | type == "string" and length > 0) and (.command | type == "string" and length > 0)))
+  and (.["mission-command"].PreToolUse | type == "array" and length > 0 and all(has("matcher") and (.hooks | type == "array" and length > 0)))
+  and (.["mission-command"].PostToolUse | type == "array" and length > 0 and all(has("matcher") and (.hooks | type == "array" and length > 0)))
+' "$ROOT/hooks.json"
+if command -v agy >/dev/null 2>&1; then
+  check "G-D: agy plugin validate has zero findings referencing hooks.json" bash -c '
+    agy plugin validate --json "$1" 2>/dev/null | jq -e '\''(.findings | map(select(.file == "hooks.json")) | length) == 0'\''
+  ' _ "$ROOT"
+fi
+
+# 12. N2: mc_turn_counter_inc clears empty meta-less .turns.lock in < 100 ms
+check "N2: agy mc_turn_counter_inc clears empty meta-less .turns.lock in <100ms" bash -c '
+  . "'"$S"'/mc-hook-lib.sh"
+  MC_IN="{\"conversationId\":\"agy-metaless-lock\"}"
+  f="$(mc_turn_counter_file)"
+  mkdir -p "$(dirname "$f")"
+  printf "2\n" > "$f"
+  mkdir -p "$f.lock"
+  t0="$(date +%s%3N)"
+  n="$(mc_turn_counter_inc)"
+  t1="$(date +%s%3N)"
+  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 100 ]
+'
+
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]

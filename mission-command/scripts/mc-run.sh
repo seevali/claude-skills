@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mc-run.sh [--dry-run] [--harness claude|agy] <dispatch.json> <agent> <brief-file>
+# mc-run.sh [--dry-run] [--harness claude|agy] [--model MODEL] <dispatch.json> <agent> <brief-file>
 # Headless launcher. Runs `claude -p` or `agy -p` from the worktree with the
 # dispatch's cap and permission mode and the definition's model/effort; output
 # JSON to <dispatch dir>/<unit>.run.json. Exits 3 on max-turns / cap so a loop
@@ -10,17 +10,19 @@ die() { printf 'mc-run: %s\n' "$*" >&2; exit 2; }
 # mc_norm_path (one path normaliser, cygpath-aware) comes from the hook library.
 . "$(dirname "$0")/mc-hook-lib.sh" || { printf '%s: cannot source mc-hook-lib.sh\n' "${0##*/}" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required and missing: install it (Windows: winget install jqlang.jq; Debian/Ubuntu: apt install jq; macOS: brew install jq)"
-dry=0; cli_harness=""; args=()
+dry=0; cli_harness=""; cli_model=""; args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1; shift ;;
     --harness) [ $# -ge 2 ] || die "--harness requires an argument"; cli_harness="$2"; shift 2 ;;
     --harness=*) cli_harness="${1#--harness=}"; shift ;;
+    --model) [ $# -ge 2 ] || die "--model requires an argument"; cli_model="$2"; shift 2 ;;
+    --model=*) cli_model="${1#--model=}"; shift ;;
     -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) args+=("$1"); shift ;;
   esac
 done
-[ ${#args[@]} -eq 3 ] || die "usage: mc-run.sh [--dry-run] [--harness claude|agy] <dispatch.json> <agent> <brief-file>"
+[ ${#args[@]} -eq 3 ] || die "usage: mc-run.sh [--dry-run] [--harness claude|agy] [--model MODEL] <dispatch.json> <agent> <brief-file>"
 disp="$(mc_norm_path "${args[0]}")"; agent="${args[1]}"; brief="$(mc_norm_path "${args[2]}")"
 [ -f "$disp" ] || die "no dispatch file: $disp"
 [ -f "$brief" ] || die "no brief file: $brief"
@@ -78,10 +80,27 @@ model="$(fm model)"; effort="$(fm effort)"
 prompt="MC_DISPATCH=$disp
 Read the brief at $brief and work it."
 if [ "$harness" = "agy" ]; then
+  agy_model=""; tier_env="MC_AGY_MODEL"
+  if [ -n "$cli_model" ]; then
+    agy_model="$cli_model"
+  else
+    case "$model" in
+      flash)      agy_model="${MC_AGY_MODEL_FLASH:-${MC_AGY_MODEL:-}}"; tier_env="MC_AGY_MODEL_FLASH" ;;
+      flash_lite) agy_model="${MC_AGY_MODEL_FLASH_LITE:-${MC_AGY_MODEL_FLASH:-${MC_AGY_MODEL:-}}}"; tier_env="MC_AGY_MODEL_FLASH_LITE" ;;
+      pro)        agy_model="${MC_AGY_MODEL_PRO:-${MC_AGY_MODEL:-}}"; tier_env="MC_AGY_MODEL_PRO" ;;
+      ""|inherit) agy_model="${MC_AGY_MODEL:-}"; tier_env="MC_AGY_MODEL_PRO" ;;
+      *)          agy_model="$model" ;;
+    esac
+  fi
   cmd=(agy -p "$prompt" --agent "$agent")
-  case "$model" in ""|inherit|flash|flash_lite|pro) ;; *) cmd+=(--model "$model") ;; esac
+  if [ -n "$agy_model" ]; then
+    cmd+=(--model "$agy_model")
+  elif [ "$dry" != 1 ]; then
+    printf 'mc-run: warning: agy -p ignores agent frontmatter model (%s) and uses CLI default; pass --model <id> (see agy models) or set %s / MC_AGY_MODEL\n' "${model:-inherit}" "$tier_env" >&2
+  fi
   [ -n "$effort" ] && cmd+=(--effort "$effort")
-  cmd+=(--output-format json --disable-slash-commands)
+  cmd+=(--output-format json)
+  [ "$mode" != "plan" ] && cmd+=(--disable-slash-commands)
   case "$mode" in
     bypassPermissions|dontAsk) cmd+=(--dangerously-skip-permissions) ;;
     acceptEdits|accept-edits)  cmd+=(--mode accept-edits) ;;
@@ -91,6 +110,7 @@ if [ "$harness" = "agy" ]; then
   esac
 else
   cmd=(claude -p "$prompt" --agent "$agent" --max-turns "$cap")
+  [ -n "$cli_model" ] && cmd+=(--model "$cli_model")
   [ -n "$effort" ] && cmd+=(--effort "$effort")
   cmd+=(--output-format json --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --permission-mode "$mode")
 fi
@@ -99,9 +119,9 @@ out="$(dirname "$disp")/$unit.run.json"
 if [ "$dry" = 1 ]; then
   printf 'cd %q && ' "$wt"; printf '%q ' "${cmd[@]}"; printf '< /dev/null > %q\n' "$out"
   if [ "$harness" = "agy" ]; then
-    printf '# harness=agy model=%s effort=%s cap=%s mode=%s\n' "${model:-default}" "${effort:-default}" "$cap" "$mode"
+    printf '# harness=agy model=%s effort=%s cap=%s mode=%s\n' "${agy_model:-${model:-default}}" "${effort:-default}" "$cap" "$mode"
   else
-    printf '# model=%s effort=%s cap=%s mode=%s\n' "${model:-default}" "${effort:-default}" "$cap" "$mode"
+    printf '# model=%s effort=%s cap=%s mode=%s\n' "${cli_model:-${model:-default}}" "${effort:-default}" "$cap" "$mode"
   fi
   exit 0
 fi

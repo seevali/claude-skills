@@ -232,6 +232,13 @@ mc_turn_counter_inc() {
           break
         fi
       fi
+    elif [ ! -e "$lock/meta" ] && [ "$i" -ge 3 ]; then
+      rm -rf "$lock" 2>/dev/null || true
+      if mkdir "$lock" 2>/dev/null; then
+        printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
+        got=1
+        break
+      fi
     fi
     i=$(( i + 1 ))
     sleep 0.005 2>/dev/null || true
