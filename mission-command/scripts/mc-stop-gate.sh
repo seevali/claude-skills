@@ -43,6 +43,14 @@ main() {
   MC_DISPATCH_FILE="$(mc_dispatch)"
   [ -n "$MC_DISPATCH_FILE" ] || return 0
   mc_require_fields stop-gate || return 0
+  local harness
+  harness="$(mc_harness)"
+  if [ "$harness" = "agy" ]; then
+    case "$(mc_in '.terminationReason')" in
+      USER_CANCELED|ERROR|MAX_INVOCATIONS|MAX_FORCED_INVOCATIONS|MAX_TOKEN_BUDGET_EXCEEDED|TERMINAL_CUSTOM_HOOK)
+        return 0 ;;
+    esac
+  fi
   local wt rf problems="" fix="" n st scope=()
   wt="$(mc_norm_path "$(mc_field worktree)")"; rf="$(mc_norm_path "$(mc_field return_file)")"
   if [ "$(mc_landing)" = "commit" ]; then
@@ -59,6 +67,15 @@ main() {
     if [ -n "$fix" ]; then fix="$fix and fill '## Return' in $rf"; else fix="Fill '## Return' in $rf"; fi
   fi
   [ -n "$problems" ] || return 0
+  if [ "$harness" = "agy" ]; then
+    if [ "$(mc_in '.continuationActive')" = "true" ]; then
+      mc_gauge_event "stop-gate released, still unlanded ($problems)"
+      return 0
+    fi
+    mc_gauge_event "stop-gate blocked ($problems)"
+    jq -nc --arg r "[mc] Not landed: $problems. $fix, then stop." '{decision:"continue",reason:$r}' 2>/dev/null || true
+    return 0
+  fi
   # The harness sets stop_hook_active on the stop that follows a block: this is
   # the one re-check, and it never blocks.
   if [ "$(mc_in '.stop_hook_active')" = "true" ]; then

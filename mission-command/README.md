@@ -65,6 +65,32 @@ The `grep` prints nothing (no CRLF in the working tree), `command -v` prints six
 
 **Claude.ai** — zip the `mission-command` folder (folder at ZIP root) and upload it under Settings → Capabilities → Skills. Note: on claude.ai the *doctrine* loads, but the fleet mechanics (per-agent model pinning, headless worker loops) require Claude Code — the skill degrades to single-agent execution of the same moves.
 
+### Antigravity CLI (agy)
+
+Mission Command ships native AGY plugin metadata (`.antigravity-plugin/plugin.json`), root `hooks.json` (with `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop`), and AGY worker definitions (`agy/agents/mc-worker-pro.md`, `agy/agents/mc-worker-flash.md`).
+
+**Install and validate:**
+
+```bash
+agy plugin install /path/to/mission-command
+agy plugin validate /path/to/mission-command
+```
+
+**Non-plugin agent install (if not loading as an AGY plugin):**
+
+```bash
+bash mission-command/scripts/mc-install-agents.sh --harness agy
+```
+
+**Dispatch and run headless AGY workers:**
+
+```bash
+bash mission-command/scripts/mc-dispatch.sh --harness agy --unit W-12 --agent mc-worker-pro --worktree /abs/path/to/worktree --return /abs/path/to/W-12.md --out /abs/path/to/W-12.dispatch.json
+bash mission-command/scripts/mc-run.sh --harness agy /abs/path/to/W-12.dispatch.json mc-worker-pro /abs/path/to/W-12.brief.md
+```
+
+In-session AGY conductors spawn workers via `invoke_subagent` (with `Model="pro"` / `"flash"` / `"flash_lite"` or the custom `mc-worker-pro` / `mc-worker-flash` subagents) or `run_workflow`. See [references/landing.md](references/landing.md) for the AGY hook wire protocol and tool mapping.
+
 ## Usage
 
 The skill triggers automatically on mission-style prompts. The shape that drives it:

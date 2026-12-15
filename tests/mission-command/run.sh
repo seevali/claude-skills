@@ -413,5 +413,79 @@ check "mc-install-agents writes into CLAUDE_CONFIG_DIR with the root filled in" 
 check "mc-install-agents refuses while the skill loads as a plugin (1.4.0)" bash -c "o=\$(PATH='$T/fakebin:$PATH' FAKE_PLUGIN_LIST='$T/pl-yes.txt' HOME='$T/emptyhome' CLAUDE_CONFIG_DIR='$T/cfg3' bash '$S/mc-install-agents.sh' 2>&1); rc=\$?; [ \$rc -eq 2 ] && [ ! -e '$T/cfg3/agents' ] && printf '%s' "\$o" | grep -qF 'mission-command:mc-worker-opus'"
 check "mc-install-agents --force overrides the plugin check" bash -c "PATH='$T/fakebin:$PATH' FAKE_PLUGIN_LIST='$T/pl-yes.txt' HOME='$T/emptyhome' CLAUDE_CONFIG_DIR='$T/cfg3' bash '$S/mc-install-agents.sh' --force >/dev/null && [ -f '$T/cfg3/agents/mc-worker-sonnet.md' ]"
 
+# --- Antigravity CLI (agy) ----------------------------------------------------
+unset AGY_CONFIG_DIR
+
+check "agy hooks.json registers PreInvocation, PreToolUse, PostToolUse, Stop via ./scripts/mc-hook.sh" jq -e '(.["mission-command"] | keys | sort) == ["PostToolUse","PreInvocation","PreToolUse","Stop"] and .["mission-command"].PreInvocation[0].command == "./scripts/mc-hook.sh cap" and .["mission-command"].PreToolUse[0].hooks[0].command == "./scripts/mc-hook.sh reserve" and .["mission-command"].PostToolUse[0].hooks[0].command == "./scripts/mc-hook.sh gauge" and .["mission-command"].Stop[0].command == "./scripts/mc-hook.sh stop-gate"' "$ROOT/hooks.json"
+check "agy plugin.json is valid JSON with version matching .claude-plugin/plugin.json" jq -e --slurpfile cp "$ROOT_PLUGIN" '.version == $cp[0].version and (.name | length > 0)' "$ROOT/.antigravity-plugin/plugin.json"
+
+# mc-cap.sh via mc-hook.sh cap
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"cap":3,"reserve":1,"harness":"agy"}')"
+agy_cap() {
+  jq -nc --arg cid "$1" --arg d "$DISP" '{conversationId:$cid,lastUserInput:("MC_DISPATCH=" + $d + "\nwork")}' | bash "$S/mc-hook.sh" cap
+}
+check "agy mc-cap silent for turns 1..cap" bash -c '
+  o1="$(jq -nc --arg d "'"$DISP"'" "{conversationId:\"agy-cap-1\",lastUserInput:(\"MC_DISPATCH=\" + \$d + \"\nwork\")}" | bash "'"$S"'/mc-hook.sh" cap)"
+  o2="$(jq -nc --arg d "'"$DISP"'" "{conversationId:\"agy-cap-1\",lastUserInput:(\"MC_DISPATCH=\" + \$d + \"\nwork\")}" | bash "'"$S"'/mc-hook.sh" cap)"
+  o3="$(jq -nc --arg d "'"$DISP"'" "{conversationId:\"agy-cap-1\",lastUserInput:(\"MC_DISPATCH=\" + \$d + \"\nwork\")}" | bash "'"$S"'/mc-hook.sh" cap)"
+  [ -z "$o1" ] && [ -z "$o2" ] && [ -z "$o3" ]
+'
+o_cap4="$(agy_cap agy-cap-1)"
+check "agy mc-cap emits terminationBehavior terminate on cap+1" jq -e '.terminationBehavior == "terminate"' <<< "$o_cap4"
+check "agy mc-cap logs cap event in .gauge" grep -qE '^event: .* cap 4$' "$DISP.gauge"
+
+# mc-gauge.sh on AGY PostToolUse
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"
+o="$(jq -nc --arg d "$DISP" '{conversationId:"agy-g-1",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:4,result:"orig result"}' | bash "$S/mc-hook.sh" gauge)"
+check "agy mc-gauge emits overwriteResult with original result and turn N of C" jq -e '.overwriteResult | (contains("orig result") and contains("turn 5 of 40"))' <<< "$o"
+o_nores="$(jq -nc --arg d "$DISP" '{conversationId:"agy-g-2",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:6}' | bash "$S/mc-hook.sh" gauge)"; rc_nores=$?
+check "agy mc-gauge without .result exits 0 silently and writes .gauge" bash -c '[ "$1" -eq 0 ] && [ -z "$2" ] && grep -qE "^turns=7 cap=40 reserve_at=35 " "$3"' _ "$rc_nores" "$o_nores" "$DISP.gauge"
+
+# mc-reserve.sh on AGY PreToolUse
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"; RF="$(dirname "$DISP")/ret.md"
+agy_pre() {
+  jq -nc --arg d "$DISP" --arg wt "$WT" --arg tn "$1" --argjson args "$2" \
+    '{conversationId:"agy-res-1",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:35,cwd:$wt,toolCall:{name:$tn,args:$args}}' \
+    | bash "$S/mc-hook.sh" reserve
+}
+check "agy reserve allows run_command git status" empty "$(agy_pre run_command '{"CommandLine":"git status"}')"
+check "agy reserve allows run_command git commit" empty "$(agy_pre run_command '{"CommandLine":"git commit -m '\''wip'\''"}')"
+o_deny_cmd="$(agy_pre run_command '{"CommandLine":"pnpm test"}')"
+check "agy reserve denies run_command pnpm test with decision deny" jq -e '.decision == "deny" and (.reason | startswith("[mc] Reserve:"))' <<< "$o_deny_cmd"
+check "agy reserve allows write_file to return file" empty "$(agy_pre write_file "$(jq -nc --arg p "$RF" '{Path:$p}')")"
+o_deny_edit="$(agy_pre edit_file "$(jq -nc --arg p "$WT/base.txt" '{Path:$p}')")"
+check "agy reserve denies edit_file to source file" jq -e '.decision == "deny" and (.reason | startswith("[mc] Reserve:"))' <<< "$o_deny_edit"
+
+# mc-stop-gate.sh on AGY Stop
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"; RF="$(dirname "$DISP")/ret.md"; filled "$RF"
+agy_stop() {
+  jq -nc --arg cid "$1" --arg d "$DISP" --argjson x "${2:-{\}}" \
+    '({conversationId:$cid,lastUserInput:("MC_DISPATCH=" + $d + "\nwork")} + $x)' \
+    | bash "$S/mc-hook.sh" stop-gate
+}
+echo dirt > "$WT/dirt.txt"
+check "agy stop gate blocks dirty worktree with decision continue" jq -e '.decision == "continue" and (.reason | contains("dirty worktree: 1 paths"))' <<< "$(agy_stop agy-st-1)"
+git -C "$WT" add -A && git -C "$WT" commit -q -m clean >/dev/null
+placeholder "$RF"
+check "agy stop gate blocks empty/placeholder return with decision continue" jq -e '.decision == "continue" and (.reason | contains("empty or placeholder"))' <<< "$(agy_stop agy-st-2)"
+check "agy stop gate releases on continuationActive: true" empty "$(agy_stop agy-st-2 '{"continuationActive":true}')"
+check "agy stop gate skips on terminationReason MAX_INVOCATIONS" empty "$(agy_stop agy-st-3 '{"terminationReason":"MAX_INVOCATIONS"}')"
+check "agy stop gate skips on terminationReason USER_CANCELED" empty "$(agy_stop agy-st-4 '{"terminationReason":"USER_CANCELED"}')"
+filled "$RF"
+check "agy stop gate passes when clean and filled" empty "$(agy_stop agy-st-5)"
+
+# mc-dispatch.sh & mc-run.sh with --harness agy
+WT="$(mk_wt)"
+o_disp="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-dispatch.sh" --harness agy --unit W-AGY --agent mc-worker-flash --worktree "$WT" --return "$T/ragy/W-AGY.md" --out "$T/ragy/W-AGY.dispatch.json")"
+check "agy mc-dispatch reads mc-max-turns 30 from agy/agents/mc-worker-flash.md and records harness agy" jq -e '.cap == 30 and .harness == "agy" and .agent == "mc-worker-flash"' "$T/ragy/W-AGY.dispatch.json"
+check "agy mc-dispatch prints MC_DISPATCH header" [ "$o_disp" = "MC_DISPATCH=$T/ragy/W-AGY.dispatch.json" ]
+o_run="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
+check "agy mc-run dry-run builds expected agy -p command" bash -c 'o="$1"; for w in "cd '"$WT"' && " "agy -p" "MC_DISPATCH='"$T"'/ragy/W-AGY.dispatch.json" "--agent mc-worker-flash" "--model flash" "--output-format json" "--disable-slash-commands" "--dangerously-skip-permissions" "W-AGY.run.json"; do printf "%s" "$o" | grep -qF -- "$w" || exit 1; done' _ "$o_run"
+
+# mc-install-agents.sh --harness agy
+printf '#!/usr/bin/env bash\ncat "$FAKE_AGY_PLUGIN_LIST"\n' > "$T/fakebin/agy"; chmod +x "$T/fakebin/agy"
+: > "$T/agy-pl-no.txt"
+check "agy mc-install-agents installs mc-worker-pro.md and mc-worker-flash.md into AGY_CONFIG_DIR/agents" bash -c "PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-no.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg' bash '$S/mc-install-agents.sh' --harness agy >/dev/null && [ -f '$T/agycfg/agents/mc-worker-pro.md' ] && [ -f '$T/agycfg/agents/mc-worker-flash.md' ]"
+
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]

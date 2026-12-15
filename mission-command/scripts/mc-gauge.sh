@@ -31,7 +31,15 @@ main() {
       msg="[mc] turn $MC_T of $MC_C. Reserve opens at turn $MC_S."
     fi
   fi
-  jq -nc --arg m "$msg" '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$m}}' 2>/dev/null || true
+  if [ "$(mc_harness)" = "agy" ]; then
+    if printf '%s' "$MC_IN" | jq -e 'has("result") and (.result | type == "string")' >/dev/null 2>&1; then
+      local res
+      res="$(printf '%s' "$MC_IN" | jq -r '.result' 2>/dev/null || true)"
+      jq -nc --arg r "$res" --arg m "$msg" '{overwriteResult: ($r + "\n\n" + $m)}' 2>/dev/null || true
+    fi
+  else
+    jq -nc --arg m "$msg" '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$m}}' 2>/dev/null || true
+  fi
 }
 
 main 2>/dev/null || true

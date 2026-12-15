@@ -31,6 +31,21 @@ mc_config_dir() {
   mc_norm_path "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 }
 
+# Antigravity CLI's per-user config directory: $AGY_CONFIG_DIR when set,
+# else ~/.gemini/config.
+mc_agy_config_dir() {
+  mc_norm_path "${AGY_CONFIG_DIR:-$HOME/.gemini/config}"
+}
+
+# Active harness ("agy" or "claude"), inferred from hook stdin JSON.
+mc_harness() {
+  if printf '%s' "$MC_IN" | jq -e '.conversationId != null' >/dev/null 2>&1; then
+    printf 'agy'
+  else
+    printf 'claude'
+  fi
+}
+
 # jq present, else one line to $MC_TMP/errors.log (no dispatch can be read
 # without jq, so the gauge file is out of reach) and return 1: the hook goes inert.
 mc_require_jq() {
@@ -66,17 +81,21 @@ mc_in() {
   printf '%s' "$MC_IN" | jq -r "$1 // empty" 2>/dev/null || true
 }
 
-# agent_id when present, else session_id. Sanitised for use as a file name.
-# One jq call: this runs on every tool call of every session under a plugin install.
+# Worker key: conversationId (agy), or agent_id / session_id (claude).
+# Sanitised for use as a file name. One jq call.
 mc_key() {
   local k
-  k="$(mc_in '(.agent_id // .session_id)')"
+  k="$(mc_in '(if .conversationId != null then .conversationId else (.agent_id // .session_id) end)')"
   printf '%s' "$k" | tr -c 'A-Za-z0-9._-' '_'
 }
 
-# The worker's own transcript: in-session (agent_id present) it lives under
-# <transcript without .jsonl>/subagents/agent-<agent_id>.jsonl.
+# The worker's own transcript: for agy, .transcriptPath normalised; for claude,
+# in-session (agent_id present) lives under <transcript without .jsonl>/subagents/agent-<agent_id>.jsonl.
 mc_transcript() {
+  if [ "$(mc_harness)" = "agy" ]; then
+    mc_norm_path "$(mc_in '.transcriptPath')"
+    return 0
+  fi
   local tp aid
   tp="$(mc_in '.transcript_path')"
   [ -n "$tp" ] || return 0
@@ -88,11 +107,12 @@ mc_transcript() {
   fi
 }
 
-# Dispatch file path from the first user line carrying MC_DISPATCH=<path>.
+# Dispatch file path from the first user line carrying MC_DISPATCH=<path>
+# (or .lastUserInput / transcript text fields under agy).
 # Cached per key (a negative result is cached as an empty file). Sets and
 # prints $MC_DISPATCH_FILE; empty when unknown or the file does not exist.
 mc_dispatch() {
-  local key cache tr p=""
+  local key cache tr p="" lui=""
   if [ -n "$MC_DISPATCH_FILE" ]; then printf '%s' "$MC_DISPATCH_FILE"; return 0; fi
   key="$(mc_key)"
   cache=""
@@ -103,6 +123,28 @@ mc_dispatch() {
       if [ -n "$p" ] && [ -f "$p" ]; then MC_DISPATCH_FILE="$p"; printf '%s' "$p"; fi
       return 0
     fi
+  fi
+  if [ "$(mc_harness)" = "agy" ]; then
+    lui="$(mc_in '.lastUserInput')"
+    if [ -n "$lui" ]; then
+      p="$(printf '%s' "$lui" | grep -oE 'MC_DISPATCH=[^[:space:]"'\''`]+' | head -1 | sed 's/^MC_DISPATCH=//')"
+    fi
+    tr="$(mc_transcript)"
+    if [ -z "$p" ] && [ -n "$tr" ] && [ -f "$tr" ]; then
+      p="$(jq -rRn '
+          first(inputs | fromjson?
+            | select(type == "object")
+            | .. | strings
+            | select(test("MC_DISPATCH="))
+            | capture("MC_DISPATCH=(?<p>[^\\s\"'"'"'`]+)").p)
+        ' "$tr" 2>/dev/null || true)"
+    fi
+    [ -n "$p" ] && p="$(mc_norm_path "$p")"
+    if [ -n "$cache" ] && { [ -n "$p" ] || [ -n "$lui" ] || { [ -n "$tr" ] && [ -f "$tr" ]; }; }; then
+      mkdir -p "$MC_TMP" 2>/dev/null && printf '%s' "$p" > "$cache" 2>/dev/null || true
+    fi
+    if [ -n "$p" ] && [ -f "$p" ]; then MC_DISPATCH_FILE="$p"; printf '%s' "$p"; fi
+    return 0
   fi
   tr="$(mc_transcript)"
   [ -n "$tr" ] && [ -f "$tr" ] || return 0
@@ -122,6 +164,45 @@ mc_dispatch() {
   return 0
 }
 
+# Per-key turn counter file (used by agy PreInvocation hook mc-cap.sh).
+mc_turn_counter_file() {
+  local key
+  key="$(mc_key)"
+  [ -n "$key" ] || return 0
+  printf '%s/%s.turns' "$MC_TMP" "$key"
+}
+
+# Print the current turn counter value, or 0 when absent/unparseable.
+mc_turn_counter_get() {
+  local f n=""
+  f="$(mc_turn_counter_file)"
+  [ -n "$f" ] && [ -f "$f" ] && n="$(cat "$f" 2>/dev/null || true)"
+  case "$n" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$n" ;; esac
+}
+
+# Atomically increment the turn counter and print the new integer count.
+mc_turn_counter_inc() {
+  local f lock i=0 got=0 n=0 tmp
+  f="$(mc_turn_counter_file)"
+  [ -n "$f" ] || { printf '0'; return 0; }
+  mkdir -p "$MC_TMP" 2>/dev/null || true
+  lock="$f.lock"
+  while [ "$i" -lt 50 ]; do
+    if mkdir "$lock" 2>/dev/null; then got=1; break; fi
+    i=$(( i + 1 ))
+    sleep 0.01 2>/dev/null || true
+  done
+  if [ -f "$f" ]; then
+    n="$(cat "$f" 2>/dev/null || true)"
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  fi
+  n=$(( n + 1 ))
+  tmp="$f.$$.tmp"
+  printf '%s\n' "$n" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  [ "$got" = 1 ] && rmdir "$lock" 2>/dev/null || true
+  printf '%s' "$n"
+}
+
 # Model calls completed so far: distinct message.id on type=="assistant"
 # lines, one jq pass. Lines that do not parse (a half-written last line) are
 # skipped. The transcript lags the current turn by one message (its own line
@@ -134,10 +215,39 @@ mc_assistant_ids() {
   jq -rRn '[inputs | fromjson? | select(type == "object" and .type == "assistant") | .message.id // empty] | unique | length' "$tr" 2>/dev/null || true
 }
 
-# The turn the model is in right now: distinct assistant ids + 1 (the lag
-# fact in references/landing.md). This is the number every hook reasons
-# about and the number written to the gauge file's turns= field.
+# The turn the model is in right now. Under claude: distinct assistant ids + 1
+# (the lag fact in references/landing.md). Under agy: prefer the turn counter,
+# else .invocationNum + 1, else transcript assistant/model turns + 1, else 1.
 mc_turns() {
+  if [ "$(mc_harness)" = "agy" ]; then
+    local c inv tr n
+    c="$(mc_turn_counter_get)"
+    case "$c" in ''|*[!0-9]*) c=0 ;; esac
+    if [ "$c" -gt 0 ]; then
+      printf '%s' "$c"
+      return 0
+    fi
+    inv="$(printf '%s' "$MC_IN" | jq -r 'if .invocationNum != null then .invocationNum else empty end' 2>/dev/null || true)"
+    case "$inv" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s' $(( inv + 1 )); return 0 ;;
+    esac
+    tr="$(mc_transcript)"
+    if [ -n "$tr" ] && [ -f "$tr" ]; then
+      n="$(jq -rRn '
+        [inputs | fromjson? | select(type == "object")
+         | select(.type == "assistant" or .type == "model" or .role == "assistant" or .role == "model" or .message.role == "assistant" or .message.role == "model")]
+        | if length == 0 then 0
+          elif (map(.message.id // empty) | length) > 0 then (map(.message.id // empty) | unique | length)
+          else length end
+      ' "$tr" 2>/dev/null || true)"
+      case "$n" in ''|*[!0-9]*) n=0 ;; esac
+      printf '%s' $(( n + 1 ))
+      return 0
+    fi
+    printf '1'
+    return 0
+  fi
   local n
   n="$(mc_assistant_ids)"
   case "$n" in ''|*[!0-9]*) return 0 ;; esac
