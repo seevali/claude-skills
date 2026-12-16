@@ -80,7 +80,7 @@ model="$(fm model)"; effort="$(fm effort)"
 prompt="MC_DISPATCH=$disp
 Read the brief at $brief and work it."
 if [ "$harness" = "agy" ]; then
-  agy_model=""; tier_env="MC_AGY_MODEL"
+  agy_model=""; tier_env=""
   if [ -n "$cli_model" ]; then
     agy_model="$cli_model"
   else
@@ -88,7 +88,7 @@ if [ "$harness" = "agy" ]; then
       flash)      agy_model="${MC_AGY_MODEL_FLASH:-${MC_AGY_MODEL:-}}"; tier_env="MC_AGY_MODEL_FLASH" ;;
       flash_lite) agy_model="${MC_AGY_MODEL_FLASH_LITE:-${MC_AGY_MODEL_FLASH:-${MC_AGY_MODEL:-}}}"; tier_env="MC_AGY_MODEL_FLASH_LITE" ;;
       pro)        agy_model="${MC_AGY_MODEL_PRO:-${MC_AGY_MODEL:-}}"; tier_env="MC_AGY_MODEL_PRO" ;;
-      ""|inherit) agy_model="${MC_AGY_MODEL:-}"; tier_env="MC_AGY_MODEL_PRO" ;;
+      ""|inherit) agy_model="${MC_AGY_MODEL:-}"; tier_env="" ;;
       *)          agy_model="$model" ;;
     esac
   fi
@@ -96,7 +96,8 @@ if [ "$harness" = "agy" ]; then
   if [ -n "$agy_model" ]; then
     cmd+=(--model "$agy_model")
   elif [ "$dry" != 1 ]; then
-    printf 'mc-run: warning: agy -p ignores agent frontmatter model (%s) and uses CLI default; pass --model <id> (see agy models) or set %s / MC_AGY_MODEL\n' "${model:-inherit}" "$tier_env" >&2
+    hint="${tier_env:+$tier_env / }MC_AGY_MODEL"
+    printf 'mc-run: warning: agy -p ignores agent frontmatter model (%s) and uses CLI default; pass --model <id> (see agy models) or set %s\n' "${model:-inherit}" "$hint" >&2
   fi
   [ -n "$effort" ] && cmd+=(--effort "$effort")
   cmd+=(--output-format json)
@@ -119,7 +120,7 @@ out="$(dirname "$disp")/$unit.run.json"
 if [ "$dry" = 1 ]; then
   printf 'cd %q && ' "$wt"; printf '%q ' "${cmd[@]}"; printf '< /dev/null > %q\n' "$out"
   if [ "$harness" = "agy" ]; then
-    printf '# harness=agy model=%s effort=%s cap=%s mode=%s\n' "${agy_model:-${model:-default}}" "${effort:-default}" "$cap" "$mode"
+    printf '# harness=agy model=%s effort=%s cap=%s mode=%s\n' "${agy_model:-cli-default}" "${effort:-default}" "$cap" "$mode"
   else
     printf '# model=%s effort=%s cap=%s mode=%s\n' "${cli_model:-${model:-default}}" "${effort:-default}" "$cap" "$mode"
   fi

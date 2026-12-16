@@ -35,10 +35,9 @@ case "$root" in *[[:space:]]*) die "skill root contains whitespace: $root; move 
 esc="$(printf '%s' "$root" | sed 's/[\\&|]/\\&/g')"
 
 if [ "$harness" = "agy" ]; then
-  if [ "$force" != 1 ] && command -v agy >/dev/null 2>&1; then
-    if agy plugin list 2>/dev/null | grep -q 'mission-command'; then
-      die "mission-command already loads as a plugin (agy plugin list shows mission-command). Use --force only if that listing is wrong."
-    fi
+  agy_has_plugin=0
+  if command -v agy >/dev/null 2>&1 && agy plugin list 2>/dev/null | grep -q 'mission-command'; then
+    agy_has_plugin=1
   fi
   dest="$(mc_agy_config_dir)/agents"
   shopt -s nullglob
@@ -54,17 +53,22 @@ if [ "$harness" = "agy" ]; then
   mkdir -p "$dest"
   for src in "${src_files[@]}"; do
     n="${src##*/}"
-    sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" \
-      | awk -v hfile="$root/hooks.json" '
-          NR==1 && $0=="---" { in_fm=1 }
-          in_fm && NR>1 && /^hooks:/ { has_hooks=1 }
-          in_fm && NR>1 && $0=="---" {
-            if (!has_hooks) { printf "hooks:\n  - %s\n", hfile }
-            in_fm=0
-          }
-          { print }
-        ' > "$dest/$n"
-    printf 'wrote %s (hooks: %s/hooks.json)\n' "$dest/$n" "$root"
+    if [ "$agy_has_plugin" = 1 ] && [ "$force" != 1 ]; then
+      sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" > "$dest/$n"
+      printf 'wrote %s (hooks provided by mission-command plugin)\n' "$dest/$n"
+    else
+      sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" \
+        | awk -v hfile="$root/hooks.json" '
+            NR==1 && $0=="---" { in_fm=1 }
+            in_fm && NR>1 && /^hooks:/ { has_hooks=1 }
+            in_fm && NR>1 && $0=="---" {
+              if (!has_hooks) { printf "hooks:\n  - %s\n", hfile }
+              in_fm=0
+            }
+            { print }
+          ' > "$dest/$n"
+      printf 'wrote %s (hooks: %s/hooks.json)\n' "$dest/$n" "$root"
+    fi
   done
   exit 0
 fi

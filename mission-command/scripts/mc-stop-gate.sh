@@ -68,7 +68,7 @@ main() {
     case "$term_reason" in
       USER_CANCELED|ERROR|MAX_INVOCATIONS|MAX_FORCED_INVOCATIONS|MAX_TOKEN_BUDGET_EXCEEDED)
         [ -n "$stop_mark" ] && rm -f "$stop_mark" 2>/dev/null || true
-        mc_gauge_event "stop-gate released, still unlanded ($term_reason${problems:+: $problems})"
+        [ -n "$problems" ] && mc_gauge_event "stop-gate released, still unlanded ($term_reason: $problems)"
         return 0 ;;
       TERMINAL_CUSTOM_HOOK)
         [ -n "$stop_mark" ] && rm -f "$stop_mark" 2>/dev/null || true

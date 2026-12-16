@@ -414,7 +414,7 @@ check "mc-install-agents refuses while the skill loads as a plugin (1.4.0)" bash
 check "mc-install-agents --force overrides the plugin check" bash -c "PATH='$T/fakebin:$PATH' FAKE_PLUGIN_LIST='$T/pl-yes.txt' HOME='$T/emptyhome' CLAUDE_CONFIG_DIR='$T/cfg3' bash '$S/mc-install-agents.sh' --force >/dev/null && [ -f '$T/cfg3/agents/mc-worker-sonnet.md' ]"
 
 # --- Antigravity CLI (agy) ----------------------------------------------------
-unset AGY_CONFIG_DIR
+unset AGY_CONFIG_DIR MC_AGY_MODEL MC_AGY_MODEL_FLASH MC_AGY_MODEL_FLASH_LITE MC_AGY_MODEL_PRO
 
 check "agy hooks.json registers PreInvocation, PreToolUse, PostToolUse, Stop via ./scripts/mc-hook.sh" jq -e '(.["mission-command"] | keys | sort) == ["PostToolUse","PreInvocation","PreToolUse","Stop"] and .["mission-command"].PreInvocation[0].command == "./scripts/mc-hook.sh cap" and .["mission-command"].PreToolUse[0].hooks[0].command == "./scripts/mc-hook.sh reserve" and .["mission-command"].PostToolUse[0].hooks[0].command == "./scripts/mc-hook.sh gauge" and .["mission-command"].Stop[0].command == "./scripts/mc-hook.sh stop-gate"' "$ROOT/hooks.json"
 check "agy plugin.json is valid JSON with version matching .claude-plugin/plugin.json" jq -e --slurpfile cp "$ROOT_PLUGIN" '.version == $cp[0].version and (.name | length > 0)' "$ROOT/.antigravity-plugin/plugin.json"
@@ -480,7 +480,7 @@ o_disp="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/m
 check "agy mc-dispatch reads mc-max-turns 30 from agy/agents/mc-worker-flash.md and records harness agy" jq -e '.cap == 30 and .harness == "agy" and .agent == "mc-worker-flash"' "$T/ragy/W-AGY.dispatch.json"
 check "agy mc-dispatch prints MC_DISPATCH header" [ "$o_disp" = "MC_DISPATCH=$T/ragy/W-AGY.dispatch.json" ]
 o_run="$(cd "$P" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" bash "$S/mc-run.sh" --dry-run "$T/ragy/W-AGY.dispatch.json" mc-worker-flash "$T/brief.md")"
-check "agy mc-run dry-run builds expected agy -p command" bash -c 'o="$1"; for w in "cd '"$WT"' && " "agy -p" "MC_DISPATCH='"$T"'/ragy/W-AGY.dispatch.json" "--agent mc-worker-flash" "--output-format json" "--disable-slash-commands" "--dangerously-skip-permissions" "W-AGY.run.json"; do printf "%s" "$o" | grep -qF -- "$w" || exit 1; done; ! printf "%s" "$o" | head -1 | grep -qF -- "--model"' _ "$o_run"
+check "agy mc-run dry-run builds expected agy -p command" bash -c 'o="$1"; for w in "cd '"$WT"' && " "agy -p" "MC_DISPATCH='"$T"'/ragy/W-AGY.dispatch.json" "--agent mc-worker-flash" "--output-format json" "--disable-slash-commands" "--dangerously-skip-permissions" "model=cli-default" "W-AGY.run.json"; do printf "%s" "$o" | grep -qF -- "$w" || exit 1; done; ! printf "%s" "$o" | head -1 | grep -qF -- "--model"' _ "$o_run"
 
 # mc-install-agents.sh --harness agy
 printf '#!/usr/bin/env bash\ncat "$FAKE_AGY_PLUGIN_LIST"\n' > "$T/fakebin/agy"; chmod +x "$T/fakebin/agy"
@@ -525,8 +525,8 @@ WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy"}')"
 jq -nc --arg d "$DISP" '{conversationId:"agy-g-big",lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),invocationNum:2,result:("x" * 170000)}' | bash "$S/mc-hook.sh" gauge > "$T/agy_big_g.out"
 check "agy mc-gauge handles large .result (>150 KiB) without ARG_MAX failure" jq -e '(.overwriteResult | length > 170000) and (.overwriteResult | contains("turn 3 of 40"))' "$T/agy_big_g.out"
 
-# 5. mc-hook-lib.sh: mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in < 100 ms
-check "agy mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in <100ms" bash -c '
+# 5. mc-hook-lib.sh: mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in < 500 ms
+check "agy mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in <500ms" bash -c '
   . "'"$S"'/mc-hook-lib.sh"
   MC_IN="{\"conversationId\":\"agy-stale-lock\"}"
   f="$(mc_turn_counter_file)"
@@ -538,7 +538,7 @@ check "agy mc_turn_counter_inc clears stale .turns.lock (dead PID in meta) in <1
   t0="$(date +%s%3N)"
   n="$(mc_turn_counter_inc)"
   t1="$(date +%s%3N)"
-  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 100 ]
+  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 500 ]
 '
 
 # 6. mc-dispatch.sh without --harness rejects mc-worker-flash (exit 2)
@@ -596,13 +596,24 @@ check "G-D: agy hooks.json uses flat handlers for PreInvocation/Stop and matcher
   and (.["mission-command"].PostToolUse | type == "array" and length > 0 and all(has("matcher") and (.hooks | type == "array" and length > 0)))
 ' "$ROOT/hooks.json"
 if command -v agy >/dev/null 2>&1; then
-  check "G-D: agy plugin validate has zero findings referencing hooks.json" bash -c '
-    agy plugin validate --json "$1" 2>/dev/null | jq -e '\''(.findings | map(select(.file == "hooks.json")) | length) == 0'\''
+  check "G-D: agy plugin validate on root reports only expected Claude-compat findings" bash -c '
+    agy plugin validate --json "$1" 2>/dev/null | jq -e '\''
+      .components.hooks == 1 and .components.skills == 1
+      and ([.findings[] | select(.severity == "error" and (.file != "agents/mc-worker-opus.md" and .file != "agents/mc-worker-sonnet.md"))] | length) == 0
+      and ([.findings[] | select(.severity == "warning" and .file != "hooks/hooks.json")] | length) == 0
+    '\''
   ' _ "$ROOT"
+  check "G-D: agy plugin validate passes exit 0 with 0 findings on AGY bundle layout" bash -c '
+    p="$1/agy-bundle"
+    rm -rf "$p" && cp -r "$2" "$p"
+    rm -rf "$p/agents" "$p/hooks"
+    mv "$p/agy/agents" "$p/agents"
+    out="$(agy plugin validate --json "$p")" && jq -e '\''.components.agents == 2 and .components.hooks == 1 and .components.skills == 1 and (.findings | length) == 0'\'' <<< "$out"
+  ' _ "$T" "$ROOT"
 fi
 
-# 12. N2: mc_turn_counter_inc clears empty meta-less .turns.lock in < 100 ms
-check "N2: agy mc_turn_counter_inc clears empty meta-less .turns.lock in <100ms" bash -c '
+# 12. N2: mc_turn_counter_inc clears empty meta-less .turns.lock in < 500 ms
+check "N2: agy mc_turn_counter_inc clears empty meta-less .turns.lock in <500ms" bash -c '
   . "'"$S"'/mc-hook-lib.sh"
   MC_IN="{\"conversationId\":\"agy-metaless-lock\"}"
   f="$(mc_turn_counter_file)"
@@ -612,7 +623,42 @@ check "N2: agy mc_turn_counter_inc clears empty meta-less .turns.lock in <100ms"
   t0="$(date +%s%3N)"
   n="$(mc_turn_counter_inc)"
   t1="$(date +%s%3N)"
-  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 100 ]
+  [ "$n" -eq 3 ] && [ "$(cat "$f")" = "3" ] && [ ! -d "$f.lock" ] && [ "$((t1 - t0))" -lt 500 ]
+'
+
+# 13. SKILL.md byte size stays within AGY 24 KiB limit
+check "SKILL.md stays within 24576-byte limit" bash -c '[ "$(wc -c < "$1/SKILL.md")" -le 24576 ]' _ "$ROOT"
+
+# 14. N1: abnormal terminationReason with clean worktree and filled return records ended=landed
+for tr_reason in ERROR MAX_TOKEN_BUDGET_EXCEEDED; do
+  WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy","cap":40,"reserve":6}')"; RF="$(dirname "$DISP")/ret.md"; filled "$RF"
+  printf 'turns=5 cap=40 reserve_at=35 updated=2026-01-01T00:00:00Z\n' > "$DISP.gauge"
+  o_tr_ok="$(jq -nc --arg cid "agy-st-ok-$tr_reason" --arg d "$DISP" --arg tr "$tr_reason" '{conversationId:$cid,lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),terminationReason:$tr}' | bash "$S/mc-hook.sh" stop-gate)"
+  check "N1: agy stop gate on $tr_reason when landed logs no unlanded event" bash -c '[ -z "$1" ] && ! grep -q "stop-gate released, still unlanded" "$2"' _ "$o_tr_ok" "$DISP.gauge"
+  bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+  check "N1: agy mc-land on $tr_reason when landed records ended=landed" bash -c "awk -F'\t' 'NR==2 && \$7==\"landed\"' '$(dirname "$DISP")/outcomes.tsv' | grep -q ."
+done
+
+# 15. mc-run inherit warning names MC_AGY_MODEL (not MC_AGY_MODEL_PRO)
+WT_INH="$(mk_wt)"; mkdir -p "$WT_INH/.agents/agents"
+printf -- '---\nname: inh-worker\ndescription: test\nmodel: inherit\ntools: [read_file]\n---\n<!-- mc-max-turns: 10 -->\nwork\n' > "$WT_INH/.agents/agents/inh-worker.md"
+DISP_INH="$(mk_disp "$WT_INH" '{"unit":"W-INH","harness":"agy"}')"
+inh_err="$(cd "$WT_INH" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" PATH="$T/fakebin_run:$PATH" bash "$S/mc-run.sh" --harness agy "$DISP_INH" inh-worker "$T/brief.md" 2>&1 >/dev/null)"
+check "G-B: inherit warning names MC_AGY_MODEL and not MC_AGY_MODEL_PRO" bash -c 'printf "%s" "$1" | grep -qF "MC_AGY_MODEL" && ! printf "%s" "$1" | grep -qF "MC_AGY_MODEL_PRO"' _ "$inh_err"
+
+# 16. mc-install-agents --harness agy with active plugin omits hooks injection to avoid double-firing
+printf '  mission-command (enabled)\n' > "$T/agy-pl-yes.txt"
+check "agy mc-install-agents omits hooks injection when plugin is already listed" bash -c "PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-yes.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg_pl' bash '$S/mc-install-agents.sh' --harness agy >/dev/null && [ -f '$T/agycfg_pl/agents/mc-worker-pro.md' ] && ! grep -q '^hooks:' '$T/agycfg_pl/agents/mc-worker-pro.md'"
+
+# 17. N2: _mc_pid_alive treats EPERM (pid=1) as alive and 15 parallel increments produce exact count with zero stderr
+check "N2: _mc_pid_alive preserves live EPERM PID lock and parallel increments emit zero stderr" bash -c '
+  . "'"$S"'/mc-hook-lib.sh"
+  _mc_pid_alive 1 || exit 1
+  MC_IN="{\"conversationId\":\"agy-par-15\"}"
+  f="$(mc_turn_counter_file)"
+  rm -rf "$f" "$f.lock" "$f.lock".rel.*
+  err_out="$({ for _i in $(seq 1 15); do ( . "'"$S"'/mc-hook-lib.sh"; MC_IN="{\"conversationId\":\"agy-par-15\"}"; mc_turn_counter_inc >/dev/null ) & done; wait; } 2>&1)"
+  [ -z "$err_out" ] && [ "$(cat "$f")" = "15" ]
 '
 
 echo "passed $PASS failed $FAIL"

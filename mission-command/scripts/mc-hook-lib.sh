@@ -199,45 +199,65 @@ mc_stop_blocked_file() {
   printf '%s/%s.stop_blocked' "$MC_TMP" "$key"
 }
 
+# Return 0 if PID exists (including EPERM on another user's live process).
+_mc_pid_alive() {
+  local p="$1" err
+  [ -n "$p" ] || return 1
+  if err="$(kill -0 "$p" 2>&1)"; then
+    return 0
+  fi
+  case "$err" in *[Pp]erm*|*EPERM*) return 0 ;; esac
+  [ -d "/proc/$p" ] && return 0
+  return 1
+}
+
 # Atomically increment the turn counter and print the new integer count.
 mc_turn_counter_inc() {
-  local f lock i=0 got=0 n=0 tmp now lpid lts line
+  local f lock i=0 no_meta=0 got=0 n=0 tmp now lpid lts line
   f="$(mc_turn_counter_file)"
   [ -n "$f" ] || { printf '0'; return 0; }
   mkdir -p "$MC_TMP" 2>/dev/null || true
   lock="$f.lock"
-  while [ "$i" -lt 10 ]; do
+  now="${EPOCHSECONDS:-$(date +%s 2>/dev/null || printf 0)}"
+  while [ "$i" -lt 120 ]; do
     if mkdir "$lock" 2>/dev/null; then
-      printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
+      { printf 'pid=%s\nts=%s\n' "$$" "$now" > "$lock/meta"; } 2>/dev/null || true
       got=1
       break
     fi
     if [ -f "$lock/meta" ]; then
+      no_meta=0
       lpid=""; lts=""
-      while IFS='=' read -r line; do
-        case "$line" in
-          pid=*) lpid="${line#pid=}" ;;
-          ts=*)  lts="${line#ts=}" ;;
-        esac
-      done < "$lock/meta" 2>/dev/null || true
-      now="$(date +%s 2>/dev/null || printf 0)"
+      {
+        while IFS='=' read -r line; do
+          case "$line" in
+            pid=*) lpid="${line#pid=}" ;;
+            ts=*)  lts="${line#ts=}" ;;
+          esac
+        done < "$lock/meta"
+      } 2>/dev/null || true
+      now="${EPOCHSECONDS:-$(date +%s 2>/dev/null || printf 0)}"
       case "$lpid" in ''|*[!0-9]*) lpid="" ;; esac
       case "$lts" in ''|*[!0-9]*) lts="" ;; esac
-      if { [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; } \
+      if { [ -n "$lpid" ] && ! _mc_pid_alive "$lpid"; } \
          || { [ -n "$lts" ] && [ $(( now - lts )) -gt 5 ]; }; then
         rm -rf "$lock" 2>/dev/null || true
         if mkdir "$lock" 2>/dev/null; then
-          printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
+          { printf 'pid=%s\nts=%s\n' "$$" "$now" > "$lock/meta"; } 2>/dev/null || true
           got=1
           break
         fi
       fi
-    elif [ ! -e "$lock/meta" ] && [ "$i" -ge 3 ]; then
-      rm -rf "$lock" 2>/dev/null || true
-      if mkdir "$lock" 2>/dev/null; then
-        printf 'pid=%s\nts=%s\n' "$$" "$(date +%s 2>/dev/null || printf 0)" > "$lock/meta" 2>/dev/null || true
-        got=1
-        break
+    else
+      no_meta=$(( no_meta + 1 ))
+      if [ "$no_meta" -ge 6 ] && [ ! -e "$lock/meta" ]; then
+        rm -rf "$lock" 2>/dev/null || true
+        no_meta=0
+        if mkdir "$lock" 2>/dev/null; then
+          { printf 'pid=%s\nts=%s\n' "$$" "$now" > "$lock/meta"; } 2>/dev/null || true
+          got=1
+          break
+        fi
       fi
     fi
     i=$(( i + 1 ))
@@ -250,7 +270,9 @@ mc_turn_counter_inc() {
   n=$(( n + 1 ))
   tmp="$f.$$.tmp"
   printf '%s\n' "$n" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-  [ "$got" = 1 ] && rm -rf "$lock" 2>/dev/null || true
+  if [ "$got" = 1 ]; then
+    { mv "$lock" "$lock.rel.$$" && rm -rf "$lock.rel.$$"; } 2>/dev/null || rm -rf "$lock" 2>/dev/null || true
+  fi
   printf '%s' "$n"
 }
 

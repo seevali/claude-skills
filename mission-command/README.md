@@ -69,20 +69,14 @@ The `grep` prints nothing (no CRLF in the working tree), `command -v` prints six
 
 Mission Command ships native AGY plugin metadata (`.antigravity-plugin/plugin.json`), root `hooks.json` (with `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop`), and AGY worker definitions (`agy/agents/mc-worker-pro.md`, `agy/agents/mc-worker-flash.md`).
 
-**Install and validate:**
+**Install skill + hooks as plugin, then install AGY workers:**
 
 ```bash
 agy plugin install /path/to/mission-command
-agy plugin validate /path/to/mission-command
-```
-
-**Non-plugin agent install (if not loading as an AGY plugin):**
-
-```bash
 bash mission-command/scripts/mc-install-agents.sh --harness agy
 ```
 
-`mc-install-agents.sh --harness agy` copies `agy/agents/mc-worker-*.md` into `$AGY_CONFIG_DIR/agents/` (else `~/.gemini/config/agents/`) and injects `hooks: [<root>/hooks.json]` into their frontmatter so the landing hooks fire without a plugin install.
+Because `mission-command/agents/` ships Claude Code worker definitions (`mc-worker-opus`, `mc-worker-sonnet`), `agy plugin validate` reports 2 expected frontmatter errors on those Claude files and 1 expected warning on `hooks/hooks.json` (`components.agents: 0`), while still loading `SKILL.md` and root `hooks.json`. AGY users therefore always install `agy/agents/mc-worker-{pro,flash}.md` into `$AGY_CONFIG_DIR/agents/` (else `~/.gemini/config/agents/`) via `mc-install-agents.sh --harness agy`. When `agy plugin list` already shows `mission-command`, the installer copies the agents without injecting `hooks:` so hooks run once via the plugin; when no plugin is installed, it injects `hooks: [<root>/hooks.json]` into their frontmatter.
 
 **Dispatch and run headless AGY workers:**
 
@@ -91,7 +85,7 @@ bash mission-command/scripts/mc-dispatch.sh --harness agy --unit W-12 --agent mc
 bash mission-command/scripts/mc-run.sh --harness agy /abs/path/to/W-12.dispatch.json mc-worker-pro /abs/path/to/W-12.brief.md
 ```
 
-`mc-run.sh --harness agy` resolves headless model routing via `--model <id>` or `MC_AGY_MODEL_FLASH` / `MC_AGY_MODEL_PRO` / `MC_AGY_MODEL_FLASH_LITE` / `MC_AGY_MODEL` (since `agy -p --agent` ignores frontmatter tier aliases, which apply to `invoke_subagent`), omits `--disable-slash-commands` for `permission_mode=plan`, and maps `permission_mode` from the dispatch (`bypassPermissions`/`dontAsk` -> `--dangerously-skip-permissions`, `acceptEdits`/`accept-edits` -> `--mode accept-edits`, `plan` -> `--mode plan`, `default`/`auto` -> `--mode auto`).
+`mc-run.sh --harness agy` resolves headless model routing via `--model <id>` or `MC_AGY_MODEL_FLASH` / `MC_AGY_MODEL_PRO` / `MC_AGY_MODEL_FLASH_LITE` / `MC_AGY_MODEL` (since `agy -p --agent` ignores frontmatter `model:`). When neither `--model` nor those variables are set, `mc-run.sh` warns on stderr and uses the CLI default rather than refusing to run. It omits `--disable-slash-commands` for `permission_mode=plan`, and maps `permission_mode` from the dispatch (`bypassPermissions`/`dontAsk` -> `--dangerously-skip-permissions`, `acceptEdits`/`accept-edits` -> `--mode accept-edits`, `plan` -> `--mode plan`, `default`/`auto` -> `--mode auto`).
 
 In-session AGY conductors spawn workers via `invoke_subagent` (with `Model="pro"` / `"flash"` / `"flash_lite"` or the custom `mc-worker-pro` / `mc-worker-flash` subagents) or `run_workflow`. See [references/landing.md](references/landing.md) for the AGY hook wire protocol and tool mapping.
 
