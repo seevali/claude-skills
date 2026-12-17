@@ -507,7 +507,7 @@ o_cont2="$(jq -nc --arg d "$DISP" '{conversationId:"agy-st-cont",lastUserInput:(
 check "agy stop gate releases on subsequent continuationActive: true after prior block" bash -c '[ -z "$1" ] && grep -q "stop-gate released, still unlanded" "$2"' _ "$o_cont2" "$DISP.gauge"
 
 # 3. mc-stop-gate.sh + mc-land.sh: abnormal terminationReason logs stop-gate released, still unlanded and records ended=unlanded; cap event with turns < cap records ended=cap
-for tr_reason in ERROR USER_CANCELED; do
+for tr_reason in ERROR USER_CANCELED MAX_TOKEN_BUDGET_EXCEEDED; do
   WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"harness":"agy","cap":40,"reserve":6}')"; RF="$(dirname "$DISP")/ret.md"; placeholder "$RF"
   printf 'turns=5 cap=40 reserve_at=35 updated=2026-01-01T00:00:00Z\n' > "$DISP.gauge"
   o_tr="$(jq -nc --arg cid "agy-st-$tr_reason" --arg d "$DISP" --arg tr "$tr_reason" '{conversationId:$cid,lastUserInput:("MC_DISPATCH=" + $d + "\nwork"),terminationReason:$tr}' | bash "$S/mc-hook.sh" stop-gate)"
@@ -646,9 +646,19 @@ DISP_INH="$(mk_disp "$WT_INH" '{"unit":"W-INH","harness":"agy"}')"
 inh_err="$(cd "$WT_INH" && HOME="$T/emptyhome" AGY_CONFIG_DIR="$T/emptyagy" PATH="$T/fakebin_run:$PATH" bash "$S/mc-run.sh" --harness agy "$DISP_INH" inh-worker "$T/brief.md" 2>&1 >/dev/null)"
 check "G-B: inherit warning names MC_AGY_MODEL and not MC_AGY_MODEL_PRO" bash -c 'printf "%s" "$1" | grep -qF "MC_AGY_MODEL" && ! printf "%s" "$1" | grep -qF "MC_AGY_MODEL_PRO"' _ "$inh_err"
 
-# 16. mc-install-agents --harness agy with active plugin omits hooks injection to avoid double-firing
-printf '  mission-command (enabled)\n' > "$T/agy-pl-yes.txt"
-check "agy mc-install-agents omits hooks injection when plugin is already listed" bash -c "PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-yes.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg_pl' bash '$S/mc-install-agents.sh' --harness agy >/dev/null && [ -f '$T/agycfg_pl/agents/mc-worker-pro.md' ] && ! grep -q '^hooks:' '$T/agycfg_pl/agents/mc-worker-pro.md'"
+# 16. mc-install-agents --harness agy plugin-awareness, --force upgrade, token boundary, and --help completeness
+printf -- '- mission-command (enabled, 1.6.0)\n' > "$T/agy-pl-yes.txt"
+check "agy mc-install-agents omits hooks injection when plugin is already listed (including --force)" bash -c "
+  PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-yes.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg_pl' bash '$S/mc-install-agents.sh' --harness agy >/dev/null &&
+  PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-yes.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg_pl' bash '$S/mc-install-agents.sh' --harness agy --force >/dev/null &&
+  [ -f '$T/agycfg_pl/agents/mc-worker-pro.md' ] && ! grep -q '^hooks:' '$T/agycfg_pl/agents/mc-worker-pro.md'
+"
+printf -- '- other-mission-command-helper (enabled, 1.0.0)\n' > "$T/agy-pl-other.txt"
+check "agy mc-install-agents does not treat substring plugin name as mission-command" bash -c "
+  PATH='$T/fakebin:$PATH' FAKE_AGY_PLUGIN_LIST='$T/agy-pl-other.txt' HOME='$T/emptyhome' AGY_CONFIG_DIR='$T/agycfg_other' bash '$S/mc-install-agents.sh' --harness agy >/dev/null &&
+  grep -q '^hooks:' '$T/agycfg_other/agents/mc-worker-pro.md'
+"
+check "mc-install-agents --help prints full header cleanly" bash -c "o=\$(bash '$S/mc-install-agents.sh' --help); printf '%s' \"\$o\" | grep -qF -- \"--force overrides file overwrite\""
 
 # 17. N2: _mc_pid_alive treats EPERM (pid=1) as alive and 15 parallel increments produce exact count with zero stderr
 check "N2: _mc_pid_alive preserves live EPERM PID lock and parallel increments emit zero stderr" bash -c '

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# mc-install-agents.sh [--force] [--harness claude|agy] — only for a copy of the
-# skill that does not load as a plugin. A skill folder under ~/.claude/skills
-# or .claude/skills with .claude-plugin/plugin.json loads as the plugin
-# mission-command@skills-dir, hooks/hooks.json and agents/ included, so the
-# usual install needs nothing from here. Copies agents/mc-worker-opus.md and
-# agents/mc-worker-sonnet.md to the agents/ folder of Claude Code's config
-# directory ($CLAUDE_CONFIG_DIR, else ~/.claude), replacing the literal
-# ${CLAUDE_PLUGIN_ROOT} (set only under a plugin) with this skill's absolute
-# root. With --harness agy, copies agy/agents/*.md into $(mc_agy_config_dir)/agents/
-# and injects hooks: - <root>/hooks.json into frontmatter if not already present.
-# Refuses when `<claude|agy> plugin list` already shows the plugin and refuses
-# to overwrite an existing file; --force overrides both.
+# mc-install-agents.sh [--force] [--harness claude|agy] — installs worker agent
+# definitions for standalone use or AGY setups. A Claude skill folder under
+# ~/.claude/skills or .claude/skills with .claude-plugin/plugin.json loads as
+# mission-command@skills-dir (hooks and agents included), so Claude plugin users
+# need nothing here; otherwise it copies agents/mc-worker-{opus,sonnet}.md to
+# $CLAUDE_CONFIG_DIR/agents (else ~/.claude/agents) with ${CLAUDE_PLUGIN_ROOT}
+# resolved, refusing when claude plugin list already shows mission-command@.
+# With --harness agy, copies agy/agents/*.md into $(mc_agy_config_dir)/agents/
+# and injects hooks: - <root>/hooks.json unless agy plugin list already shows
+# mission-command (the AGY plugin ships hooks.json but zero agents, so skipping
+# hooks: avoids double-firing). Refuses to overwrite existing files unless --force
+# is passed; --force overrides file overwrite (and Claude's plugin check).
 set -euo pipefail
 
 die() { printf 'mc-install-agents: %s\n' "$*" >&2; exit 2; }
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     --force) force=1; shift ;;
     --harness) [ $# -ge 2 ] || die "--harness requires an argument"; harness="$2"; shift 2 ;;
     --harness=*) harness="${1#--harness=}"; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) die "usage: mc-install-agents.sh [--force] [--harness claude|agy]" ;;
   esac
 done
@@ -36,7 +36,8 @@ esc="$(printf '%s' "$root" | sed 's/[\\&|]/\\&/g')"
 
 if [ "$harness" = "agy" ]; then
   agy_has_plugin=0
-  if command -v agy >/dev/null 2>&1 && agy plugin list 2>/dev/null | grep -q 'mission-command'; then
+  if command -v agy >/dev/null 2>&1 \
+     && agy plugin list 2>/dev/null | grep -Ev '\(disabled[,)]' | grep -Eq '(^|[[:space:]])mission-command([[:space:]@(]|$)'; then
     agy_has_plugin=1
   fi
   dest="$(mc_agy_config_dir)/agents"
@@ -53,7 +54,7 @@ if [ "$harness" = "agy" ]; then
   mkdir -p "$dest"
   for src in "${src_files[@]}"; do
     n="${src##*/}"
-    if [ "$agy_has_plugin" = 1 ] && [ "$force" != 1 ]; then
+    if [ "$agy_has_plugin" = 1 ]; then
       sed 's|\${CLAUDE_PLUGIN_ROOT}|'"$esc"'|g; s|\${AGY_PLUGIN_ROOT}|'"$esc"'|g' "$src" > "$dest/$n"
       printf 'wrote %s (hooks provided by mission-command plugin)\n' "$dest/$n"
     else
