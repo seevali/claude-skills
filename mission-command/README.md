@@ -110,7 +110,8 @@ mission-command/
 ├── scripts/      # The three hooks, mc-dispatch.sh, mc-land.sh, mc-run.sh
 └── references/
     ├── landing.md  # The landing contract
-    └── brief.md    # The fill-in shape of a worker's brief
+    ├── brief.md    # The fill-in shape of a worker's brief
+    └── review.md   # How to review a change someone else wrote
 ```
 
 The test harness lives outside the installed folder, at `tests/mission-command/run.sh` in the repository root, so an install carries no developer tooling.

@@ -2,7 +2,7 @@
   "name": "mission-command",
   "displayName": "Mission Command",
   "description": "Runs a scarce flagship model as the conductor of a cheap-model fleet: vision-first autonomy, per-agent model/effort pinning, disk-portable protocols, and gated autonomy.",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "logo": "assets/icon.png",
   "skills": ["."],
   "author": {
