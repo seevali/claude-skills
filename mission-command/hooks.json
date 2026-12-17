@@ -1,0 +1,38 @@
+{
+  "mission-command": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./scripts/mc-hook.sh cap"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/mc-hook.sh reserve"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/mc-hook.sh gauge"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/mc-hook.sh stop-gate"
+      }
+    ]
+  }
+}

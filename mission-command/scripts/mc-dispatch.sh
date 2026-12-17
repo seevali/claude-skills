@@ -4,8 +4,8 @@
 #
 #   mc-dispatch.sh --unit W-12 --agent mc-worker-opus --worktree DIR --return FILE
 #     [--tracker FILE] [--gate "CMD"] [--reserve 6] [--cap N]
-#     [--permission-mode MODE] [--landing commit|return-only] [--scope PATH]...
-#     [--owns PATHSPEC]... --out FILE
+#     [--permission-mode MODE] [--landing commit|return-only] [--harness claude|agy]
+#     [--scope PATH]... [--owns PATHSPEC]... --out FILE
 # --owns names what the unit may change (git pathspecs relative to the
 # worktree). The dispatch also records "base", the worktree's HEAD at dispatch,
 # and mc-land.sh reports every file changed since base that is outside owns.
@@ -16,7 +16,7 @@ die() { printf 'mc-dispatch: %s\n' "$*" >&2; exit 2; }
 . "$(dirname "$0")/mc-hook-lib.sh" || { printf '%s: cannot source mc-hook-lib.sh\n' "${0##*/}" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required and missing: install it (Windows: winget install jqlang.jq; Debian/Ubuntu: apt install jq; macOS: brew install jq)"
 
-unit="" agent="" worktree="" ret="" tracker="" gate="" reserve=6 cap="" mode="bypassPermissions" landing="commit" out=""
+unit="" agent="" worktree="" ret="" tracker="" gate="" reserve=6 cap="" mode="bypassPermissions" landing="commit" harness="" out=""
 scope=() owns=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -30,28 +30,56 @@ while [ $# -gt 0 ]; do
     --cap) cap="${2:?}"; shift 2 ;;
     --permission-mode) mode="${2:?}"; shift 2 ;;
     --landing) landing="${2:?}"; shift 2 ;;
+    --harness) harness="${2:?}"; shift 2 ;;
     --scope) scope+=("${2:?}"); shift 2 ;;
     --owns) owns+=("${2:?}"); shift 2 ;;
     --out) out="${2:?}"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 [ -n "$unit" ] && [ -n "$agent" ] && [ -n "$worktree" ] && [ -n "$ret" ] && [ -n "$out" ] \
   || die "--unit, --agent, --worktree, --return and --out are required"
 case "$landing" in commit|return-only) ;; *) die "--landing must be commit or return-only" ;; esac
+if [ -n "$harness" ]; then
+  case "$harness" in claude|agy) ;; *) die "--harness must be claude or agy" ;; esac
+fi
 
-# maxTurns from the definition's frontmatter: <cwd>/.claude/agents, then the
-# copy shipped next to this script, then <config dir>/agents (CLAUDE_CONFIG_DIR
-# or ~/.claude). A plugin-qualified name (plugin:agent) is looked up by its last segment.
+# Turn cap from the definition's frontmatter (maxTurns:) or <!-- mc-max-turns: N -->
+# comment. Checks Claude paths and Antigravity (.agents/agents, agy/agents,
+# $(mc_agy_config_dir)/agents) paths; a plugin-qualified name (plugin:agent)
+# is looked up by its last segment.
 if [ -z "$cap" ]; then
-  for def in "$PWD/.claude/agents/$agent.md" "$(mc_norm_path "$(dirname "$0")/../agents")/${agent##*:}.md" "$(mc_config_dir)/agents/${agent##*:}.md"; do
+  script_dir="$(mc_norm_path "$(dirname "$0")")"
+  claude_defs=(
+    "$PWD/.claude/agents/$agent.md"
+    "$(mc_norm_path "$script_dir/../agents")/${agent##*:}.md"
+    "$(mc_config_dir)/agents/${agent##*:}.md"
+  )
+  agy_defs=(
+    "$PWD/.agents/agents/${agent##*:}.md"
+    "$(mc_norm_path "$script_dir/../agy/agents")/${agent##*:}.md"
+    "$(mc_agy_config_dir)/agents/${agent##*:}.md"
+  )
+  if [ "$harness" = "agy" ]; then
+    defs=("${agy_defs[@]}")
+  else
+    defs=("${claude_defs[@]}")
+  fi
+  for def in "${defs[@]}"; do
     [ -f "$def" ] || continue
     cap="$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^maxTurns:/{sub(/^maxTurns:[ \t]*/,""); gsub(/[ \t"'"'"']/,""); print; exit}' "$def")"
+    [ -n "$cap" ] || cap="$(sed -n 's/.*<!--[[:space:]]*mc-max-turns:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*-->.*/\1/p' "$def" | head -1)"
     [ -n "$cap" ] && break
   done
 fi
-[ -n "$cap" ] || die "no maxTurns for agent '$agent' in ./.claude/agents, the shipped agents/ or $(mc_config_dir)/agents, and no --cap"
+if [ -z "$cap" ]; then
+  if [ "$harness" = "agy" ]; then
+    die "no maxTurns or mc-max-turns for agent '$agent' in ./.agents/agents, shipped agy/agents, or $(mc_agy_config_dir)/agents, and no --cap"
+  else
+    die "no maxTurns or mc-max-turns for agent '$agent' in ./.claude/agents, shipped agents, or $(mc_config_dir)/agents, and no --cap"
+  fi
+fi
 case "$cap$reserve" in *[!0-9]*) die "cap and reserve must be integers (cap=$cap reserve=$reserve)" ;; esac
 [ "$reserve" -lt "$cap" ] || die "reserve ($reserve) must be below cap ($cap)"
 
@@ -72,10 +100,12 @@ base="$(git -C "$worktree" rev-parse --verify -q HEAD 2>/dev/null || true)"
 jq -n --arg unit "$unit" --arg agent "$agent" --arg worktree "$worktree" --arg return_file "$ret" \
   --arg tracker "$tracker" --argjson cap "$cap" --argjson reserve "$reserve" \
   --arg gate "$gate" --arg permission_mode "$mode" --arg landing "$landing" \
+  --arg harness "$harness" \
   --argjson scope "$scope_json" --argjson owns "$owns_json" --arg base "$base" '
   {unit: $unit, agent: $agent, worktree: $worktree, return_file: $return_file}
   + (if $tracker != "" then {tracker: $tracker} else {} end)
   + {cap: $cap, reserve: $reserve, gate: $gate, permission_mode: $permission_mode, landing: $landing}
+  + (if $harness != "" then {harness: $harness} else {} end)
   + (if $scope != null then {scope: $scope} else {} end)
   + (if $owns != null then {owns: $owns} else {} end)
   + (if $base != "" then {base: $base} else {} end)' > "$out"

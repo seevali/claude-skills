@@ -106,7 +106,10 @@ ended=landed
 case "$leftovers" in clean|"not committed"*) ;; *) ended=unlanded ;; esac
 grep -q 'stop-gate released, still unlanded' "$disp.gauge" 2>/dev/null && ended=unlanded
 case "$turns${cap:-x}" in *[!0-9]*) ;; *) [ "$turns" -ge "$cap" ] && ended=cap ;; esac
-version="$(jq -r '.version // empty' "$(dirname "$0")/../.claude-plugin/plugin.json" 2>/dev/null)"
+grep -qE '^event: [^ ]+ cap [0-9]+$' "$disp.gauge" 2>/dev/null && ended=cap
+pjson="$(dirname "$0")/../.claude-plugin/plugin.json"
+[ -f "$pjson" ] || pjson="$(dirname "$0")/../.antigravity-plugin/plugin.json"
+version="$(jq -r '.version // empty' "$pjson" 2>/dev/null)"
 rows="$ddir/outcomes.tsv"
 [ -s "$rows" ] || printf 'date\tunit\tagent\tversion\tturns\tcap\tended\tgate\toutside_owns\tleftovers\n' >> "$rows"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$unit" "${agent:-?}" "${version:-?}" \
