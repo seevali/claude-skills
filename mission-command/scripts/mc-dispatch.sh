@@ -5,10 +5,12 @@
 #   mc-dispatch.sh --unit W-12 --agent mc-worker-opus --worktree DIR --return FILE
 #     [--tracker FILE] [--gate "CMD"] [--reserve 6] [--cap N]
 #     [--permission-mode MODE] [--landing commit|return-only] [--harness claude|agy]
-#     [--scope PATH]... [--owns PATHSPEC]... --out FILE
+#     [--scope PATH]... [--owns PATHSPEC]... [--into REF] --out FILE
 # --owns names what the unit may change (git pathspecs relative to the
 # worktree). The dispatch also records "base", the worktree's HEAD at dispatch,
 # and mc-land.sh reports every file changed since base that is outside owns.
+# --into names the integration branch the unit will be merged into (e.g. main),
+# recorded as "into"; mc-cleanup.sh tests the unit's content against it.
 set -euo pipefail
 
 die() { printf 'mc-dispatch: %s\n' "$*" >&2; exit 2; }
@@ -16,7 +18,7 @@ die() { printf 'mc-dispatch: %s\n' "$*" >&2; exit 2; }
 . "$(dirname "$0")/mc-hook-lib.sh" || { printf '%s: cannot source mc-hook-lib.sh\n' "${0##*/}" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required and missing: install it (Windows: winget install jqlang.jq; Debian/Ubuntu: apt install jq; macOS: brew install jq)"
 
-unit="" agent="" worktree="" ret="" tracker="" gate="" reserve=6 cap="" mode="bypassPermissions" landing="commit" harness="" out=""
+unit="" agent="" worktree="" ret="" tracker="" gate="" reserve=6 cap="" mode="bypassPermissions" landing="commit" harness="" into="" out=""
 scope=() owns=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,8 +35,9 @@ while [ $# -gt 0 ]; do
     --harness) harness="${2:?}"; shift 2 ;;
     --scope) scope+=("${2:?}"); shift 2 ;;
     --owns) owns+=("${2:?}"); shift 2 ;;
+    --into) into="${2:?}"; shift 2 ;;
     --out) out="${2:?}"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -100,7 +103,7 @@ base="$(git -C "$worktree" rev-parse --verify -q HEAD 2>/dev/null || true)"
 jq -n --arg unit "$unit" --arg agent "$agent" --arg worktree "$worktree" --arg return_file "$ret" \
   --arg tracker "$tracker" --argjson cap "$cap" --argjson reserve "$reserve" \
   --arg gate "$gate" --arg permission_mode "$mode" --arg landing "$landing" \
-  --arg harness "$harness" \
+  --arg harness "$harness" --arg into "$into" \
   --argjson scope "$scope_json" --argjson owns "$owns_json" --arg base "$base" '
   {unit: $unit, agent: $agent, worktree: $worktree, return_file: $return_file}
   + (if $tracker != "" then {tracker: $tracker} else {} end)
@@ -108,7 +111,8 @@ jq -n --arg unit "$unit" --arg agent "$agent" --arg worktree "$worktree" --arg r
   + (if $harness != "" then {harness: $harness} else {} end)
   + (if $scope != null then {scope: $scope} else {} end)
   + (if $owns != null then {owns: $owns} else {} end)
-  + (if $base != "" then {base: $base} else {} end)' > "$out"
+  + (if $base != "" then {base: $base} else {} end)
+  + (if $into != "" then {into: $into} else {} end)' > "$out"
 
 if [ ! -e "$ret" ]; then
   mkdir -p "$(dirname "$ret")"
