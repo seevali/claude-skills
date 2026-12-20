@@ -76,7 +76,7 @@ agy plugin install /path/to/mission-command
 bash mission-command/scripts/mc-install-agents.sh --harness agy
 ```
 
-Because `mission-command/agents/` ships Claude Code worker definitions (`mc-worker-opus`, `mc-worker-sonnet`), `agy plugin validate` reports 2 expected frontmatter errors on those Claude files and 1 expected warning on `hooks/hooks.json` (`components.agents: 0`), while still loading `SKILL.md` and root `hooks.json`. AGY users therefore always install `agy/agents/mc-worker-{pro,flash}.md` into `$AGY_CONFIG_DIR/agents/` (else `~/.gemini/config/agents/`) via `mc-install-agents.sh --harness agy`. When `agy plugin list` already shows `mission-command`, the installer copies the agents without injecting `hooks:` so hooks run once via the plugin; when no plugin is installed, it injects `hooks: [<root>/hooks.json]` into their frontmatter.
+Because `mission-command/agents/` ships Claude Code worker definitions (`mc-worker-opus`, `mc-worker-sonnet`), `agy plugin validate` reports 2 expected frontmatter errors on those Claude files and 1 expected warning on `hooks/hooks.json` (`components.agents: 0`), while still loading `SKILL.md` and root `hooks.json`. AGY users therefore always install `agy/agents/mc-worker-{pro,flash}.md` into `$AGY_CONFIG_DIR/agents/` (else `~/.gemini/config/agents/`) via `mc-install-agents.sh --harness agy`. When `agy plugin list` already shows `mission-command`, the installer copies the agents without injecting `hooks:` so hooks run once via the plugin; when no plugin is installed, it injects `hooks: [<root>/hooks.json]` into their frontmatter. If you later disable or uninstall the plugin, rerun `mc-install-agents.sh --harness agy --force` so those agent files carry frontmatter `hooks:`.
 
 **Dispatch and run headless AGY workers:**
 
@@ -110,7 +110,8 @@ mission-command/
 ├── scripts/      # The three hooks, mc-dispatch.sh, mc-land.sh, mc-run.sh
 └── references/
     ├── landing.md  # The landing contract
-    └── brief.md    # The fill-in shape of a worker's brief
+    ├── brief.md    # The fill-in shape of a worker's brief
+    └── review.md   # How to review a change someone else wrote
 ```
 
 The test harness lives outside the installed folder, at `tests/mission-command/run.sh` in the repository root, so an install carries no developer tooling.
