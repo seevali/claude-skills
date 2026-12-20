@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
     --owns) owns+=("${2:?}"); shift 2 ;;
     --into) into="${2:?}"; shift 2 ;;
     --out) out="${2:?}"; shift 2 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { print }' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done

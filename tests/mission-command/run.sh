@@ -904,5 +904,57 @@ D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
 o="$(PATH="$SHIM:$PATH" bash "$S/mc-cleanup.sh" "$D")"; rc=$?
 check "mc-cleanup does not delete a branch whose tip moved after the check" eval '[ $rc -eq 1 ] && has "$o" "deleting branch u failed" && [ "$(git -C "$REPO" rev-parse -q --verify refs/heads/u)" = "$NEWC" ]'
 
+# Fail closed: a git shim first on PATH fails the one command whose arguments contain $MC_FAIL_ARGS
+# (and, when $MC_FAIL_NOT_C is set, not run with -C that directory); every case failed on df3c106.
+FSHIM="$(mktemp -d "$T/fshim.XXXXXX")"
+printf '#!/usr/bin/env bash\ncase " $* " in *"$MC_FAIL_ARGS"*) if [ -z "${MC_FAIL_NOT_C:-}" ] || [[ " $* " != *" -C $MC_FAIL_NOT_C "* ]]; then echo "fatal: injected failure" >&2; echo "second line" >&2; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v git)" > "$FSHIM/git"; chmod +x "$FSHIM/git"
+for fc in "status --porcelain --untracked-files=all|git status|merge" "ls-files -v -z|git ls-files|merge" "ls-files -s -z|git ls-files|skip" \
+          "for-each-ref|git for-each-ref|merge" "status --porcelain --ignored|git status|merge" "^{tree}|git rev-parse|squash" "worktree list|git worktree list|merge"; do
+  fa="${fc%%|*}" fn="${fc#*|}" fx="${fn#*|}" fn="${fn%%|*}"
+  mk_unit
+  case "$fx" in
+    squash) gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash ;;
+    skip) gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index --skip-worktree u.txt ;;
+    *) gc "$REPO" merge -q --no-ff -m merge u ;;
+  esac
+  nc=""; [ "$fa" = "worktree list" ] && nc="$UWT"
+  D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+  o="$(PATH="$FSHIM:$PATH" MC_FAIL_ARGS="$fa" MC_FAIL_NOT_C="$nc" bash "$S/mc-cleanup.sh" "$D" 2>&1)"; rc=$?
+  check "mc-cleanup keeps when $fa fails (fail closed)" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: cannot check: $fn failed: fatal: injected failure (branch u" && both'
+done
+
+# Submodules: the main working tree's git directory is <super>/.git/modules/sm, which is also the
+# first entry of `git worktree list` there. mk_sub sets SM (the submodule's main working tree) and SB (its branch).
+mk_sub() {
+  local sup src; sup="$(mk_wt)"; src="$(mk_wt)"
+  git -C "$sup" -c protocol.file.allow=always submodule add -q "$src" sm >/dev/null 2>&1
+  SM="$sup/sm"; SB="$(git -C "$SM" symbolic-ref --short HEAD)"
+}
+mk_sub; gc "$SM" checkout -q -b u; echo u > "$SM/u.txt"; gc "$SM" add u.txt; gc "$SM" commit -q -m unit
+gc "$SM" checkout -q "$SB"; gc "$SM" merge -q --no-ff -m merge u; gc "$SM" checkout -q u
+D="$(mk_disp "$SM" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a submodule's main working tree as the main working tree" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: main working tree: never removed (branch u at" && [ -f "$SM/u.txt" ] && git -C "$SM" show-ref -q --verify refs/heads/u'
+mk_sub; UWT="$(mktemp -d "$T/suwt.XXXXXX")"; rmdir "$UWT"; git -C "$SM" worktree add -q -b u "$UWT" >/dev/null 2>&1
+echo u > "$UWT/u.txt"; gc "$UWT" add u.txt; gc "$UWT" commit -q -m unit; gc "$SM" merge -q --no-ff -m merge u; REPO="$SM"
+D="$(mk_disp "$UWT" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes a merged linked worktree of a submodule and its branch" eval '[ $rc -eq 0 ] && has "$o" "W-1 removed: worktree and branch u removed" && gone && [ -d "$SM" ] && [ "$(git -C "$SM" worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
+mk_sub; UWT="$(mktemp -d "$T/suwt.XXXXXX")"; rmdir "$UWT"; git -C "$SM" worktree add -q -b u "$UWT" >/dev/null 2>&1
+echo u > "$UWT/u.txt"; gc "$UWT" add u.txt; gc "$UWT" commit -q -m unit; REPO="$SM"
+D="$(mk_disp "$UWT" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps an unmerged linked worktree of a submodule" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: content not proven to be in $SB" && both'
+
+o="$(bash "$S/mc-dispatch.sh" --help 2>&1)"; rc=$?
+check "mc-dispatch --help prints the header comment only" eval '[ $rc -eq 0 ] && has "$o" "--into" && hasnt "$o" "set -euo pipefail" && hasnt "$o" "#!/usr/bin/env"'
+
+SW="$T/sweep-bad"; mkdir -p "$SW"; mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S-1.dispatch.json"
+echo '{"subtype":"success"}' > "$SW/x.run.json"; printf '{"unit":"S-2","worktree":"/tm' > "$SW/bad.json"
+o="$(bash "$S/mc-cleanup.sh" --sweep "$SW" 2>"$T/sweep-bad.err")"; rc=$?; e="$(cat "$T/sweep-bad.err")"
+check "mc-cleanup --sweep counts an unparseable *.json as broken and skips one without unit or worktree" eval '[ $rc -eq 2 ] && gone && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 1 removed, 0 kept, 0 nothing (1 broken, see stderr)" ] && [ "$(printf "%s\n" "$e" | grep -c .)" -eq 1 ] && has "$e" "bad.json" && hasnt "$e" "x.run.json"'
+
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]

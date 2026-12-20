@@ -42,6 +42,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -n "$sweep" ]; then [ -z "$disp_arg" ] || die "$usage"; else [ -n "$disp_arg" ] || die "$usage"; fi
+tmpd="$(mktemp -d "${TMPDIR:-/tmp}/mc-cleanup.XXXXXX")" || die "cannot create a temporary directory"
+trap 'rm -rf "$tmpd"' EXIT
+
+# ck OUT NAME GIT-ARGS...: run git with stdout in file OUT. A failing git leaves
+# reason "cannot check: NAME failed: <git's first line>" and returns 1, so a
+# check that cannot run keeps the unit instead of passing as clean.
+ck() {
+  local out="$1" name="$2" rc msg; shift 2
+  git "$@" > "$out" 2> "$tmpd/err" && return 0
+  rc=$?
+  msg="$(head -1 "$tmpd/err" | tr '\t\r' '  ')"
+  reason="cannot check: $name failed: ${msg:-exit $rc}"
+  return 1
+}
 
 # judge DISPATCH: sets result (removed|kept|nothing), detail, reason, branch,
 # tip, into, unit; err on a usage or dispatch error. Returns 0, 1 or 2.
@@ -73,9 +87,16 @@ judge() {
   top="$(mc_norm_path "$top")"
   # mc_norm_path resolves symlinks, so a symlinked root compares equal here.
   [ "$wt" = "$top" ] || { err="worktree is not the root of its worktree: $wt (root: $top)"; return 2; }
-  main="$(git -C "$top" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-  [ -n "$main" ] || { err="cannot list the worktrees of $top"; return 2; }
-  main="$(mc_norm_path "$main")"
+  # The worktree is the repository's main working tree when its git directory
+  # is the common one. Repository-level commands run with -C <common dir>: the
+  # first entry of `git worktree list` is the git directory itself in a
+  # submodule or under core.worktree, and git runs in a git directory as in a
+  # bare repository (HEAD there is the main working tree's HEAD).
+  local gitdir
+  gitdir="$(git -C "$top" rev-parse --absolute-git-dir 2>/dev/null)" \
+    && main="$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    && [ -n "$gitdir" ] && [ -n "$main" ] || { err="cannot read the git directories of $top"; return 2; }
+  gitdir="$(mc_norm_path "$gitdir")" main="$(mc_norm_path "$main")"
   head="$(git -C "$top" symbolic-ref -q HEAD 2>/dev/null)"
   case "$head" in refs/heads/?*) branch="${head#refs/heads/}" ;; esac
   [ -n "$branch" ] && tip="$(git -C "$top" rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null)"
@@ -110,7 +131,7 @@ $usage"; return 2; }
 
   # d. Reasons to keep, in order.
   result=kept
-  if [ "$top" = "$main" ]; then reason="main working tree: never removed"; return 1; fi
+  if [ "$gitdir" = "$main" ]; then reason="main working tree: never removed"; return 1; fi
   if [ -z "$branch" ]; then reason="detached HEAD: no branch to judge"; return 1; fi
   if [ "refs/heads/$branch" = "$into_ref" ]; then
     reason="branch $branch is $into itself"; return 1
@@ -122,13 +143,16 @@ $usage"; return 2; }
     gp="$(git -C "$top" rev-parse --path-format=absolute --git-path "$op" 2>/dev/null)"
     if [ -n "$gp" ] && [ -e "$gp" ]; then reason="operation in progress: $op"; return 1; fi
   done
-  n="$(git -C "$top" status --porcelain --untracked-files=all 2>/dev/null | grep -c .)"
+  ck "$tmpd/st" "git status" -C "$top" status --porcelain --untracked-files=all || return 1
+  n="$(grep -c . "$tmpd/st")"
   if [ "$n" -gt 0 ]; then reason="dirty: $n paths; run mc-land.sh first"; return 1; fi
   # Tracked files status hides: lowercase tag = assume-unchanged, S/s = skip-worktree.
+  ck "$tmpd/lsv" "git ls-files" -C "$top" ls-files -v -z || return 1
   while IFS= read -r -d '' file; do
     tag="${file%% *}" file="${file#* }"
     case "$tag" in [a-z]|S) ;; *) continue ;; esac
-    idx="$(git -C "$top" ls-files -s -z -- ":(literal)$file" 2>/dev/null | tr '\0' '\n' | head -1)"
+    ck "$tmpd/lss" "git ls-files" -C "$top" ls-files -s -z -- ":(literal)$file" || return 1
+    idx="$(tr '\0' '\n' < "$tmpd/lss" | head -1)"
     mode="${idx%% *}" obj="${idx#* }" obj="${obj%% *}"
     if [ ! -e "$top/$file" ] && [ ! -L "$top/$file" ]; then
       # Sparse checkout leaves every file outside its cone skip-worktree and
@@ -144,12 +168,14 @@ $usage"; return 2; }
       continue
     fi
     reason="hidden local edit: $file (skip-worktree or assume-unchanged)"; return 1
-  done < <(git -C "$top" ls-files -v -z 2>/dev/null)
+  done < "$tmpd/lsv"
   # `git worktree remove` deletes the worktree's own refs with it.
-  local wref; wref="$(git -C "$top" for-each-ref --format='%(refname)' refs/worktree/ refs/bisect/ 2>/dev/null | head -1)"
+  ck "$tmpd/wref" "git for-each-ref" -C "$top" for-each-ref --format='%(refname)' refs/worktree/ refs/bisect/ || return 1
+  local wref; wref="$(head -1 "$tmpd/wref")"
   if [ -n "$wref" ]; then reason="per-worktree refs exist: $wref"; return 1; fi
   if [ "$discard_ignored" -eq 0 ]; then
-    local ign; ign="$(git -C "$top" status --porcelain --ignored --untracked-files=all 2>/dev/null | sed -n 's/^!! //p')"
+    ck "$tmpd/ign" "git status" -C "$top" status --porcelain --ignored --untracked-files=all || return 1
+    local ign; ign="$(sed -n 's/^!! //p' "$tmpd/ign")"
     n="$(printf '%s' "$ign" | grep -c .)"
     if [ "$n" -gt 0 ]; then
       reason="$n ignored paths ($(printf '%s\n' "$ign" | sed 's/^"//; s|/.*||' | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')): check them, then rerun with --discard-ignored"
@@ -157,22 +183,24 @@ $usage"; return 2; }
     fi
   fi
   # e. The content test.
+  # merge-base and merge-tree may fail quietly: there failure means "not proven".
   local how="" t
   if git -C "$top" merge-base --is-ancestor "$tip" "$b_into" 2>/dev/null; then
     how="tip is an ancestor of $into"
-  elif t="$(git -C "$top" merge-tree --write-tree "$b_into" "$tip" 2>/dev/null)" \
-       && [ "$(printf '%s\n' "$t" | head -1)" = "$(git -C "$top" rev-parse "$b_into^{tree}")" ]; then
-    how="merging it into $into changes nothing"
+  elif t="$(git -C "$top" merge-tree --write-tree "$b_into" "$tip" 2>/dev/null)"; then
+    ck "$tmpd/tree" "git rev-parse" -C "$top" rev-parse "$b_into^{tree}" || return 1
+    [ "$(printf '%s\n' "$t" | head -1)" = "$(head -1 "$tmpd/tree")" ] && how="merging it into $into changes nothing"
   fi
   if [ -z "$how" ]; then reason="content not proven to be in $into"; return 1; fi
 
   # A branch checked out twice cannot be deleted: removing this worktree
   # would leave a kept row with the worktree gone.
   local other="" w
+  ck "$tmpd/wtl" "git worktree list" -C "$main" worktree list --porcelain || return 1
   while IFS= read -r w; do
     [ "$(mc_norm_path "$w")" = "$top" ] || { other="$w"; break; }
-  done < <(git -C "$main" worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$branch" '
-    /^worktree / { w = substr($0, 10) } $0 == b { print w }')
+  done < <(awk -v b="branch refs/heads/$branch" '
+    /^worktree / { w = substr($0, 10) } $0 == b { print w }' "$tmpd/wtl")
   if [ -n "$other" ]; then
     reason="branch is checked out in another worktree: $other"
     [ -d "$other" ] || reason="$reason; directory missing: run git worktree prune"
@@ -225,6 +253,11 @@ sweep="$(mc_norm_path "$sweep")"
 R=0 K=0 N=0 E=0
 for d in "$sweep"/*.json; do
   [ -f "$d" ] || continue
+  # Unparseable JSON is broken (it may be a truncated dispatch); valid JSON
+  # without unit and worktree (a run record) is not a dispatch.
+  if ! jq empty "$d" >/dev/null 2>&1; then
+    printf 'mc-cleanup: not parseable JSON: %s\n' "$d" >&2; E=$((E + 1)); continue
+  fi
   jq -e 'type == "object" and has("unit") and has("worktree")' "$d" >/dev/null 2>&1 || continue
   run_one "$d"
   case $? in 2) E=$((E + 1)); continue ;; esac
