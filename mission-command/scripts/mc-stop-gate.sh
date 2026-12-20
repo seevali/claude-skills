@@ -43,6 +43,8 @@ main() {
   MC_DISPATCH_FILE="$(mc_dispatch)"
   [ -n "$MC_DISPATCH_FILE" ] || return 0
   mc_require_fields stop-gate || return 0
+  local harness term_reason stop_mark k
+  harness="$(mc_harness)"
   local wt rf problems="" fix="" n st scope=()
   wt="$(mc_norm_path "$(mc_field worktree)")"; rf="$(mc_norm_path "$(mc_field return_file)")"
   if [ "$(mc_landing)" = "commit" ]; then
@@ -57,6 +59,37 @@ main() {
   if ! return_filled "$rf"; then
     problems="${problems:+$problems; }'## Return' is empty or placeholder"
     if [ -n "$fix" ]; then fix="$fix and fill '## Return' in $rf"; else fix="Fill '## Return' in $rf"; fi
+  fi
+  if [ "$harness" = "agy" ]; then
+    term_reason="$(mc_in '.terminationReason')"
+    stop_mark=""
+    k="$(mc_key)"
+    [ -n "$k" ] && stop_mark="$MC_TMP/$k.stop_blocked"
+    case "$term_reason" in
+      USER_CANCELED|ERROR|MAX_INVOCATIONS|MAX_FORCED_INVOCATIONS|MAX_TOKEN_BUDGET_EXCEEDED)
+        [ -n "$stop_mark" ] && rm -f "$stop_mark" 2>/dev/null || true
+        [ -n "$problems" ] && mc_gauge_event "stop-gate released, still unlanded ($term_reason: $problems)"
+        return 0 ;;
+      TERMINAL_CUSTOM_HOOK)
+        [ -n "$stop_mark" ] && rm -f "$stop_mark" 2>/dev/null || true
+        [ -n "$problems" ] && mc_gauge_event "stop-gate released, still unlanded ($term_reason: $problems)"
+        return 0 ;;
+    esac
+    if [ -z "$problems" ]; then
+      [ -n "$stop_mark" ] && rm -f "$stop_mark" 2>/dev/null || true
+      return 0
+    fi
+    if [ "$(mc_in '.continuationActive')" = "true" ] && [ -n "$stop_mark" ] && [ -f "$stop_mark" ]; then
+      mc_gauge_event "stop-gate released, still unlanded ($problems)"
+      rm -f "$stop_mark" 2>/dev/null || true
+      return 0
+    fi
+    if [ -n "$stop_mark" ]; then
+      mkdir -p "$MC_TMP" 2>/dev/null && : > "$stop_mark" 2>/dev/null || true
+    fi
+    mc_gauge_event "stop-gate blocked ($problems)"
+    jq -nc --arg r "[mc] Not landed: $problems. $fix, then stop." '{decision:"continue",reason:$r}' 2>/dev/null || true
+    return 0
   fi
   [ -n "$problems" ] || return 0
   # The harness sets stop_hook_active on the stop that follows a block: this is

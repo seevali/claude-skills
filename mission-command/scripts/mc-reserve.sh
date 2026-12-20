@@ -179,23 +179,49 @@ main() {
   mc_require_fields reserve || return 0
   mc_numbers || return 0
   [ "$MC_T" -ge "$MC_S" ] || return 0
-  local tool mode rf reason wt
+  local tool mode rf reason wt harness cwd cmd_cwd
+  harness="$(mc_harness)"
   wt="$(mc_field worktree)"
-  tool="$(mc_in '.tool_name')"
+  cwd="$(mc_in '.cwd')"
   mode="$(mc_landing)"
-  case "$tool" in
-    Bash)
-      [ "$mode" = "commit" ] && bash_allowed "$(mc_in '.tool_input.command')" "$wt" "$(mc_in '.cwd')" && return 0 ;;
-    Read|Write|Edit)
-      path_allowed "$(mc_in '.tool_input.file_path')" && return 0 ;;
-  esac
+  if [ "$harness" = "agy" ]; then
+    tool="$(mc_in '.toolCall.name')"
+    case "$tool" in
+      run_command)
+        cmd_cwd="$(mc_in '(.toolCall.args.Cwd // .toolCall.args.cwd)')"
+        if [ -n "$cmd_cwd" ]; then
+          case "$cmd_cwd" in
+            /*|[A-Za-z]:[/\\]*) ;;
+            *) [ -n "$cwd" ] && cmd_cwd="$(mc_norm_path "$cwd")/$cmd_cwd" ;;
+          esac
+          cmd_cwd="$(mc_norm_path "$cmd_cwd")"
+        else
+          cmd_cwd="$cwd"
+        fi
+        [ "$mode" = "commit" ] && bash_allowed "$(mc_in '(.toolCall.args.CommandLine // .toolCall.args.command)')" "$wt" "$cmd_cwd" && return 0 ;;
+      read_file|write_file|edit_file|view_file|write_to_file|replace_file_content)
+        path_allowed "$(mc_in '(.toolCall.args.Path // .toolCall.args.path // .toolCall.args.TargetFile // .toolCall.args.file_path)')" && return 0 ;;
+    esac
+  else
+    tool="$(mc_in '.tool_name')"
+    case "$tool" in
+      Bash)
+        [ "$mode" = "commit" ] && bash_allowed "$(mc_in '.tool_input.command')" "$wt" "$cwd" && return 0 ;;
+      Read|Write|Edit)
+        path_allowed "$(mc_in '.tool_input.file_path')" && return 0 ;;
+    esac
+  fi
   rf="$(mc_field return_file)"
   if [ "$mode" = "return-only" ]; then
     reason="[mc] Reserve: turn $MC_T of $MC_C. Only landing actions are allowed: Read/Write/Edit of $rf. Fill '## Return', then stop."
   else
     reason="[mc] Reserve: turn $MC_T of $MC_C. Only landing actions are allowed: git -C $wt add …, git -C $wt commit -m \"…\", git -C $wt commit -F - <<'EOF', git -C $wt commit -m \"\$(cat <<'EOF' … EOF)\", and Read/Write/Edit of $rf. Commit what is on disk, fill '## Return', then stop.$DENY_NOTE"
   fi
-  jq -nc --arg r "$reason" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null || true
+  if [ "$harness" = "agy" ]; then
+    jq -nc --arg r "$reason" '{decision:"deny",reason:$r}' 2>/dev/null || true
+  else
+    jq -nc --arg r "$reason" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null || true
+  fi
 }
 
 main 2>/dev/null || true
