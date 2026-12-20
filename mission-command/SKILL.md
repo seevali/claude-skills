@@ -104,6 +104,7 @@ Cache reads are cheaper than fresh input but not free, and plan meters count the
 - **Audit your own success claims against ground truth** before declaring victory. When the user challenges depth ("did we capture the real thing, or just write plausible text?"), extract real evidence, accept a brutal verdict, and reset the plan. Generated volume is not captured knowledge.
 - **Close with a four-part report, built from the tracker and the outcome rows, not from memory.** *Verified*: met the acceptance line and passed the gate and the refute round, with the command and the count. *Unverified*: done but not independently checked, and why. *Blocked*: the unit, the reason, the decision needed from the user. *Next*: the follow-ups workers reported. Nothing is verified on a worker's word.
 - **Rehearse irreversible operations** in a scratchpad clone first and write the landmine list. Run the real thing where the irreversible act is structurally impossible (e.g., no remote configured), then send an independent verifier that trusts nothing its predecessor claimed.
+- **A unit is finished when its worktree and branch are gone.** A squash merge leaves a unit's commits on a local branch no remote has, which later looks like lost work. Dispatch with `--into <integration branch>`; straight after each merge run `scripts/mc-cleanup.sh <dispatch>` (it removes both only when clean and provably merged; `references/landing.md`). On every resume and before the closing report run it with `--sweep`; what it keeps goes under *Blocked*.
 - **The user is the merge-gate.** Land work as draft PRs. Never push, publish, or release unasked. Any guardrail the user drops mid-flight becomes a standing rule propagated into every sub-agent's scope.
 - **Correct the user's wrong read-backs.** Agreeing wrongly is a worse failure than contradicting.
 
@@ -125,6 +126,7 @@ Cache reads are cheaper than fresh input but not free, and plan meters count the
 - No worker runs without its gauge, reserve and stop gate; the cap lives only in the agent definition; no worker inherits the conductor's environment or model.
 - The conductor never lands a worker by hand: `mc-land.sh`, then a fresh worker.
 - Every return goes through `mc-land.sh`; a file changed outside the unit's `owns` is a blocker, and nothing is reported verified on a worker's word.
+- No unit is closed with its worktree or branch still on disk: `mc-cleanup.sh`.
 - Every worker's return block is on disk, with real content, before its last turn; the conductor never reads an agent's transcript.
 - Deterministic gates before model gates; one refute round by default.
 - Unattended workers never guess — `blocked` with a reason beats improvised output.

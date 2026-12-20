@@ -671,5 +671,290 @@ check "N2: _mc_pid_alive preserves live EPERM PID lock and parallel increments e
   [ -z "$err_out" ] && [ "$(cat "$f")" = "15" ]
 '
 
+# --- mc-cleanup.sh (and mc-dispatch.sh --into) --------------------------------------
+WT="$(mk_wt)"
+(cd "$P" && HOME="$T/home" bash "$S/mc-dispatch.sh" --unit W-IN --agent fake --worktree "$WT" --return "$T/rin/W-IN.md" --out "$T/rin/W-IN.dispatch.json" --into main) >/dev/null
+check "mc-dispatch --into records into" jq -e '.into == "main"' "$T/rin/W-IN.dispatch.json"
+check "mc-dispatch without --into writes no into key" jq -e 'has("into") | not' "$T/r9/W-9.dispatch.json"
+
+gc() { git -C "$1" -c user.email=t@t -c user.name=t -c commit.gpgsign=false "${@:2}"; }
+# mk_unit → sets REPO (main working tree), INTO (its branch), UWT (unit worktree on branch u), UTIP;
+# the unit commits one file u.txt.
+mk_unit() {
+  REPO="$(mk_wt)"; INTO="$(git -C "$REPO" symbolic-ref --short HEAD)"; UWT="$(mktemp -d "$T/uwt.XXXXXX")"; rmdir "$UWT"
+  git -C "$REPO" worktree add -q -b u "$UWT" >/dev/null 2>&1
+  echo u > "$UWT/u.txt"; gc "$UWT" add u.txt; gc "$UWT" commit -q -m unit
+  UTIP="$(git -C "$UWT" rev-parse HEAD)"
+}
+gone() { [ ! -e "$UWT" ] && ! git -C "$REPO" show-ref -q --verify refs/heads/u; }
+both() { [ -d "$UWT" ] && git -C "$REPO" show-ref -q --verify refs/heads/u; }
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes worktree and branch after a real merge" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 removed: ' && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone"
+
+mk_unit; gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes worktree and branch after a squash merge" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 removed: ' && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup second run: already clean, one removed row holding the old tip" bash -c "[ $rc -eq 0 ] && [ '$o' = 'mc-cleanup: W-1 nothing: already clean' ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 3 ] && awk -F'\t' 'NR==3 && \$2==\"W-1\" && \$3==\"nothing\" && \$7==\"already clean\"' '$(dirname "$D")/cleanup.tsv' | grep -q . && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone && [ \$(awk -F'\t' '\$3==\"removed\"' '$(dirname "$D")/cleanup.tsv' | wc -l) -eq 1 ] && awk -F'\t' 'NR==2 && \$2==\"W-1\" && \$3==\"removed\" && \$4==\"u\" && \$5==\"$UTIP\" && \$6==\"$INTO\"' '$(dirname "$D")/cleanup.tsv' | grep -q . && head -1 '$(dirname "$D")/cleanup.tsv' | grep -qx \"date\$(printf '\t')unit\$(printf '\t')result\$(printf '\t')branch\$(printf '\t')tip\$(printf '\t')into\$(printf '\t')reason\""
+
+mk_unit; gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash; echo dirt > "$UWT/dirt.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps both when the worktree is dirty" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 kept: dirty: 1 paths; run mc-land.sh first' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash; echo more > "$UWT/v.txt"; gc "$UWT" add v.txt; gc "$UWT" commit -q -m more
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps both when the branch has a commit not in into" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: content not proven to be in $INTO' && $(declare -f both); UWT='$UWT' REPO='$REPO' both && awk -F'\t' 'NR==2 && \$3==\"kept\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
+
+mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps the main working tree" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: main working tree: never removed' && [ -d '$REPO/.git' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; git -C "$UWT" checkout -q --detach; D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a detached HEAD" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: detached HEAD: no branch to judge' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" --dry-run "$D")"; rc=$?
+check "mc-cleanup --dry-run changes nothing and writes no cleanup.tsv" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 would-removed: ' && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+
+D="$(mk_disp "$UWT" '{"landing":"return-only"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: a return-only dispatch is nothing" bash -c "[ $rc -eq 0 ] && [ '$o' = 'mc-cleanup: W-1 nothing: no worktree or branch to clean' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; gc "$REPO" branch other "$(git -C "$REPO" rev-parse HEAD~1)"
+D="$(mk_disp "$UWT" '{"into":"other"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup judges against the dispatch's into (other: not merged, kept)" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: content not proven to be in other' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+o="$(bash "$S/mc-cleanup.sh" --into "$INTO" "$D")"; rc=$?
+check "mc-cleanup --into overrides the dispatch value" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 removed: ' && awk -F'\t' 'NR==3 && \$6==\"$INTO\"' '$(dirname "$D")/cleanup.tsv' | grep -q . && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone"
+
+mk_unit; D="$(mk_disp "$UWT")"
+check "mc-cleanup without into exits 2 and changes nothing" bash -c "bash '$S/mc-cleanup.sh' '$D' >/dev/null 2>&1; [ \$? -eq 2 ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+check "mc-cleanup with an unresolvable into exits 2" bash -c "bash '$S/mc-cleanup.sh' --into no-such-ref '$D' >/dev/null 2>&1; [ \$? -eq 2 ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+
+SW="$T/sweep"; mkdir -p "$SW"
+mk_unit; gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash
+jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S-1.dispatch.json"; R1="$REPO" U1="$UWT"
+mk_unit; echo dirt > "$UWT/dirt.txt"
+jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-2",worktree:$w,into:$i}' > "$SW/S-2.dispatch.json"
+jq -n --arg w "$UWT" '{unit:"S-3",worktree:$w,landing:"return-only"}' > "$SW/S-3.dispatch.json"
+echo '{"subtype":"success"}' > "$SW/S-1.run.json"
+o="$(bash "$S/mc-cleanup.sh" --sweep "$SW")"; rc=$?
+check "mc-cleanup --sweep: three lines, the totals, exit 1 when one is kept" bash -c "[ $rc -eq 1 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 4 ] && printf '%s' '$o' | grep -q '^mc-cleanup: S-1 removed: ' && printf '%s' '$o' | grep -q '^mc-cleanup: S-2 kept: dirty: 1 paths' && printf '%s' '$o' | grep -qx 'mc-cleanup: S-3 nothing: no worktree or branch to clean' && printf '%s' '$o' | tail -1 | grep -qx 'mc-cleanup: sweep: 1 removed, 1 kept, 1 nothing' && [ ! -e '$U1' ] && ! git -C '$R1' show-ref -q --verify refs/heads/u && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+# Each case below failed on the pre-M3 script (refuter V2's reproductions).
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; echo .env >> "$REPO/.git/info/exclude"; echo SECRET > "$UWT/.env"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps an ignored .env without --discard-ignored" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: 1 ignored paths (.env): check them, then rerun with --discard-ignored' && [ -f '$UWT/.env' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+o="$(bash "$S/mc-cleanup.sh" --discard-ignored "$D")"; rc=$?
+check "mc-cleanup --discard-ignored removes a worktree holding only ignored files" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 removed: ' && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$REPO" config status.showUntrackedFiles no; echo precious > "$UWT/notes.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps an untracked file under status.showUntrackedFiles=no" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: dirty: 1 paths' && [ -f '$UWT/notes.txt' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+for flag in skip-worktree assume-unchanged; do
+  mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index "--$flag" u.txt; echo LOCALEDIT > "$UWT/u.txt"
+  D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+  o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+  check "mc-cleanup keeps an edit hidden by $flag" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: hidden local edit: u.txt (skip-worktree or assume-unchanged)' && grep -qx LOCALEDIT '$UWT/u.txt' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+done
+mk_unit; git -C "$UWT" update-index --skip-worktree u.txt; gc "$REPO" merge -q --no-ff -m merge u
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes when a skip-worktree file is unchanged" bash -c "[ $rc -eq 0 ] && $(declare -f gone); UWT='$UWT' REPO='$REPO' gone"
+
+mk_unit; gc "$REPO" checkout -q -b cp; echo u > "$REPO/u.txt"; gc "$REPO" add u.txt; gc "$REPO" commit -q -m same
+gc "$REPO" checkout -q "$INTO"; gc "$REPO" merge -q --no-ff -m merge u; gc "$UWT" cherry-pick cp >/dev/null 2>&1
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a cherry-pick in progress" bash -c "[ -e '$(git -C "$UWT" rev-parse --path-format=absolute --git-path CHERRY_PICK_HEAD)' ] && [ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: operation in progress: CHERRY_PICK_HEAD' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; D="$(mk_disp "$UWT")"
+for bad in HEAD~0 "$UTIP"; do
+  check "mc-cleanup into=${bad:0:7} exits 2 and removes nothing" bash -c "o=\$(bash '$S/mc-cleanup.sh' --into '$bad' '$D' 2>&1); [ \$? -eq 2 ] && printf '%s' \"\$o\" | grep -qF 'into must be a branch, remote-tracking branch or tag' && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+done
+git -C "$REPO" tag "$INTO" u
+o="$(bash "$S/mc-cleanup.sh" --into "$INTO" "$D" 2>/dev/null)"; rc=$?
+check "mc-cleanup: a tag named like the integration branch does not win over it" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: content not proven to be in $INTO' && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; D="$(mk_disp . "{\"into\":\"$INTO\"}")"
+rc="$(cd "$UWT" && bash "$S/mc-cleanup.sh" "$D" >/dev/null 2>&1; echo $?)"
+check "mc-cleanup: a relative worktree exits 2 and removes nothing" bash -c "[ $rc -eq 2 ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+mkdir "$UWT/sub"; D="$(mk_disp "$UWT/sub" "{\"into\":\"$INTO\"}")"
+check "mc-cleanup: a subdirectory worktree exits 2 and removes nothing" bash -c "bash '$S/mc-cleanup.sh' '$D' >/dev/null 2>&1; [ \$? -eq 2 ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both && [ ! -e '$(dirname "$D")/cleanup.tsv' ]"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; WT2="$T/wt2.$RANDOM"; git -C "$REPO" worktree add -q -f "$WT2" u >/dev/null 2>&1
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a branch checked out in a second worktree, both worktrees present" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: branch is checked out in another worktree: ' && [ -d '$WT2' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$REPO" update-ref refs/heads/-x "$UTIP"; git -C "$UWT" symbolic-ref HEAD refs/heads/-x
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes a branch named -x cleanly" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -q '^mc-cleanup: W-1 removed: worktree and branch -x removed' && [ ! -e '$UWT' ] && ! git -C '$REPO' show-ref -q --verify refs/heads/-x"
+
+mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\",\"unit\":\"a\\tb\\nc\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup flattens a tab and newline in unit" bash -c "[ $rc -eq 1 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 1 ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 2 ] && awk -F'\t' 'NR==2 && NF==7 && \$2==\"a b c\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
+
+# Each case below failed on f159e9d (refuter V3's findings), or let a wrong script pass (V3 Item 3).
+# They run in this shell (check ... eval), reading the fixture variables directly.
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; echo p > "$UWT/p.txt"; gc "$UWT" add p.txt; gc "$UWT" commit -q -m parked
+PARKED="$(git -C "$UWT" rev-parse HEAD)"; git -C "$UWT" update-ref refs/worktree/keep "$PARKED"; git -C "$UWT" reset -q --hard HEAD~1
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a commit held only by a per-worktree ref" eval '[ $rc -eq 1 ] && has "$o" "kept: per-worktree refs exist: refs/worktree/keep" && both && [ "$(git -C "$UWT" rev-parse refs/worktree/keep)" = "$PARKED" ]'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+gc "$REPO" checkout -q -b s "$INTO~1"; echo s1 > "$REPO/u.txt"; gc "$REPO" add u.txt; gc "$REPO" commit -q -m s1
+echo s2 > "$REPO/s2.txt"; gc "$REPO" add s2.txt; gc "$REPO" commit -q -m s2; gc "$REPO" checkout -q "$INTO"
+gc "$UWT" cherry-pick s~1 s >/dev/null 2>&1; gc "$UWT" checkout -q --ours u.txt; gc "$UWT" add u.txt; gc "$UWT" commit -q --allow-empty --no-edit
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a pending cherry-pick sequence (sequencer, no CHERRY_PICK_HEAD)" eval '[ -d "$(git -C "$UWT" rev-parse --path-format=absolute --git-path sequencer)" ] && [ $rc -eq 1 ] && has "$o" "kept: operation in progress: sequencer" && both'
+
+mk_unit; mkdir "$UWT/in" "$UWT/out"; echo a > "$UWT/in/a"; echo b > "$UWT/out/b"; gc "$UWT" add in out; gc "$UWT" commit -q -m dirs
+gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" sparse-checkout set in >/dev/null 2>&1
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes a merged sparse-checkout worktree" eval '[ ! -e "$UWT/out/b" ] && [ $rc -eq 0 ] && has "$o" "W-1 removed: " && gone'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index --skip-worktree u.txt; rm "$UWT/u.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes when a skip-worktree file was deleted by hand" eval '[ $rc -eq 0 ] && has "$o" "W-1 removed: " && gone'
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index --assume-unchanged u.txt; rm "$UWT/u.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps when an assume-unchanged file was deleted by hand" eval '[ $rc -eq 1 ] && has "$o" "kept: hidden local edit: u.txt (skip-worktree or assume-unchanged)" && both'
+
+mk_unit; printf 'a\r\nb\r\n' > "$UWT/crlf.txt"; gc "$UWT" add crlf.txt; gc "$UWT" commit -q -m crlf
+gc "$REPO" merge -q --no-ff -m merge u; git -C "$REPO" config core.autocrlf true; git -C "$UWT" update-index --skip-worktree crlf.txt
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes an unchanged CRLF skip-worktree file under core.autocrlf true" eval '[ $rc -eq 0 ] && has "$o" "W-1 removed: " && gone'
+
+# Without cygpath, C:/ is relative: here it would resolve through a symlink named C: to a merged worktree.
+if ! command -v cygpath >/dev/null 2>&1; then
+  mk_unit; gc "$REPO" merge -q --no-ff -m merge u; CWD="$(mktemp -d "$T/cwd.XXXXXX")"; ln -s "$UWT" "$CWD/C:"
+  D="$(mk_disp "C:/" "{\"into\":\"$INTO\"}")"
+  rc="$(cd "$CWD" && bash "$S/mc-cleanup.sh" "$D" >/dev/null 2>&1; echo $?)"
+  check "mc-cleanup: a drive-letter worktree without cygpath exits 2 and removes nothing" eval '[ $rc -eq 2 ] && both && [ ! -e "$(dirname "$D")/cleanup.tsv" ]'
+fi
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+D="$(mk_disp "$UWT" "{\"into\":\"refs/heads/$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup accepts into=refs/heads/<branch> and records it as given" eval '[ $rc -eq 0 ] && has "$o" "W-1 removed: " && gone && awk -F"\t" -v i="refs/heads/$INTO" "NR==2 && \$6==i" "$(dirname "$D")/cleanup.tsv" | grep -q .'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+git -C "$REPO" update-ref refs/remotes/origin/main "$INTO~1"; git -C "$REPO" update-ref refs/heads/refs/remotes/origin/main "$UTIP"
+D="$(mk_disp "$UWT" '{"into":"refs/remotes/origin/main"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D" 2>&1)"; rc=$?
+check "mc-cleanup: into=refs/remotes/... never means a local branch of that name (ambiguous: exit 2)" eval '[ $rc -eq 2 ] && has "$o" "into must be a branch, remote-tracking branch or tag" && both && [ ! -e "$(dirname "$D")/cleanup.tsv" ]'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; WT2="$T/wt2.$RANDOM"; git -C "$REPO" worktree add -q -f "$WT2" u >/dev/null 2>&1; rm -rf "$WT2"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup names a missing sibling worktree directory and the way out" eval '[ $rc -eq 1 ] && printf "%s" "$o" | grep -q "kept: branch is checked out in another worktree: .*; directory missing: run git worktree prune (branch u" && both'
+
+SW="$T/sweep-dry"; mkdir -p "$SW"; mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S-1.dispatch.json"
+o="$(bash "$S/mc-cleanup.sh" --dry-run --sweep "$SW")"; rc=$?
+check "mc-cleanup --dry-run --sweep words the totals as would-" eval '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 1 would-removed, 0 would-kept, 0 would-nothing" ] && both && [ ! -e "$SW/cleanup.tsv" ]'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$REPO" config status.showUntrackedFiles no; echo precious > "$UWT/notes.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" --discard-ignored "$D")"; rc=$?
+check "mc-cleanup --discard-ignored keeps an untracked file under status.showUntrackedFiles=no" eval '[ $rc -eq 1 ] && has "$o" "kept: dirty: 1 paths" && [ -f "$UWT/notes.txt" ] && both'
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index --skip-worktree u.txt; echo LOCALEDIT > "$UWT/u.txt"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" --discard-ignored "$D")"; rc=$?
+check "mc-cleanup --discard-ignored keeps a skip-worktree edit" eval '[ $rc -eq 1 ] && has "$o" "kept: hidden local edit: u.txt" && grep -qx LOCALEDIT "$UWT/u.txt" && both'
+
+# @{u} must be refused even where it resolves: main's branch and the unit both have upstreams, the unit's at its tip.
+mk_unit; git -C "$REPO" config remote.origin.url "$REPO"; git -C "$REPO" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C "$REPO" update-ref "refs/remotes/origin/$INTO" "$INTO"; git -C "$REPO" config "branch.$INTO.remote" origin; git -C "$REPO" config "branch.$INTO.merge" "refs/heads/$INTO"
+git -C "$REPO" update-ref refs/remotes/origin/u "$UTIP"; git -C "$REPO" config branch.u.remote origin; git -C "$REPO" config branch.u.merge refs/heads/u
+D="$(mk_disp "$UWT" '{"into":"@{u}"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D" 2>&1)"; rc=$?
+check "mc-cleanup into=@{u} exits 2 and removes nothing" eval '[ "$(git -C "$REPO" rev-parse --symbolic-full-name "@{u}")" = "refs/remotes/origin/$INTO" ] && [ $rc -eq 2 ] && has "$o" "into must be a branch, remote-tracking branch or tag" && both && [ ! -e "$(dirname "$D")/cleanup.tsv" ]'
+
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u; gc "$REPO" branch m "$INTO"; gc "$REPO" commit -q --allow-empty -m empty; gc "$REPO" branch -f m HEAD; gc "$REPO" reset -q --hard HEAD~1
+gc "$UWT" merge -q --no-ff --no-commit m >/dev/null 2>&1
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a merge in progress" eval '[ -e "$(git -C "$UWT" rev-parse --path-format=absolute --git-path MERGE_HEAD)" ] && [ $rc -eq 1 ] && has "$o" "kept: operation in progress: MERGE_HEAD" && both'
+
+# The tip moves while the worktree is removed: a git shim moves refs/heads/u to a new commit then.
+mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+NEWC="$(gc "$REPO" commit-tree -p "$UTIP" -m later "$UTIP^{tree}")"; SHIM="$(mktemp -d "$T/shim.XXXXXX")"
+printf '#!/usr/bin/env bash\n"%s" "$@"; rc=$?\ncase " $* " in *" worktree remove "*) "%s" -C "%s" update-ref refs/heads/u "%s" ;; esac\nexit $rc\n' \
+  "$(command -v git)" "$(command -v git)" "$REPO" "$NEWC" > "$SHIM/git"; chmod +x "$SHIM/git"
+D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+o="$(PATH="$SHIM:$PATH" bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup does not delete a branch whose tip moved after the check" eval '[ $rc -eq 1 ] && has "$o" "deleting branch u failed" && [ "$(git -C "$REPO" rev-parse -q --verify refs/heads/u)" = "$NEWC" ]'
+
+# Fail closed: a git shim first on PATH fails the one command whose arguments contain $MC_FAIL_ARGS
+# (and, when $MC_FAIL_NOT_C is set, not run with -C that directory); every case failed on df3c106.
+FSHIM="$(mktemp -d "$T/fshim.XXXXXX")"
+printf '#!/usr/bin/env bash\ncase " $* " in *"$MC_FAIL_ARGS"*) if [ -z "${MC_FAIL_NOT_C:-}" ] || [[ " $* " != *" -C $MC_FAIL_NOT_C "* ]]; then echo "fatal: injected failure" >&2; echo "second line" >&2; exit 1; fi ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v git)" > "$FSHIM/git"; chmod +x "$FSHIM/git"
+for fc in "status --porcelain --untracked-files=all|git status|merge" "ls-files -v -z|git ls-files|merge" "ls-files -s -z|git ls-files|skip" \
+          "for-each-ref|git for-each-ref|merge" "status --porcelain --ignored|git status|merge" "^{tree}|git rev-parse|squash" "worktree list|git worktree list|merge"; do
+  fa="${fc%%|*}" fn="${fc#*|}" fx="${fn#*|}" fn="${fn%%|*}"
+  mk_unit
+  case "$fx" in
+    squash) gc "$REPO" merge -q --squash u >/dev/null 2>&1; gc "$REPO" commit -q -m squash ;;
+    skip) gc "$REPO" merge -q --no-ff -m merge u; git -C "$UWT" update-index --skip-worktree u.txt ;;
+    *) gc "$REPO" merge -q --no-ff -m merge u ;;
+  esac
+  nc=""; [ "$fa" = "worktree list" ] && nc="$UWT"
+  D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
+  o="$(PATH="$FSHIM:$PATH" MC_FAIL_ARGS="$fa" MC_FAIL_NOT_C="$nc" bash "$S/mc-cleanup.sh" "$D" 2>&1)"; rc=$?
+  check "mc-cleanup keeps when $fa fails (fail closed)" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: cannot check: $fn failed: fatal: injected failure (branch u" && both'
+done
+
+# Submodules: the main working tree's git directory is <super>/.git/modules/sm, which is also the
+# first entry of `git worktree list` there. mk_sub sets SM (the submodule's main working tree) and SB (its branch).
+mk_sub() {
+  local sup src; sup="$(mk_wt)"; src="$(mk_wt)"
+  git -C "$sup" -c protocol.file.allow=always submodule add -q "$src" sm >/dev/null 2>&1
+  SM="$sup/sm"; SB="$(git -C "$SM" symbolic-ref --short HEAD)"
+}
+mk_sub; gc "$SM" checkout -q -b u; echo u > "$SM/u.txt"; gc "$SM" add u.txt; gc "$SM" commit -q -m unit
+gc "$SM" checkout -q "$SB"; gc "$SM" merge -q --no-ff -m merge u; gc "$SM" checkout -q u
+D="$(mk_disp "$SM" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps a submodule's main working tree as the main working tree" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: main working tree: never removed (branch u at" && [ -f "$SM/u.txt" ] && git -C "$SM" show-ref -q --verify refs/heads/u'
+mk_sub; UWT="$(mktemp -d "$T/suwt.XXXXXX")"; rmdir "$UWT"; git -C "$SM" worktree add -q -b u "$UWT" >/dev/null 2>&1
+echo u > "$UWT/u.txt"; gc "$UWT" add u.txt; gc "$UWT" commit -q -m unit; gc "$SM" merge -q --no-ff -m merge u; REPO="$SM"
+D="$(mk_disp "$UWT" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup removes a merged linked worktree of a submodule and its branch" eval '[ $rc -eq 0 ] && has "$o" "W-1 removed: worktree and branch u removed" && gone && [ -d "$SM" ] && [ "$(git -C "$SM" worktree list --porcelain | grep -c "^worktree ")" -eq 1 ]'
+mk_sub; UWT="$(mktemp -d "$T/suwt.XXXXXX")"; rmdir "$UWT"; git -C "$SM" worktree add -q -b u "$UWT" >/dev/null 2>&1
+echo u > "$UWT/u.txt"; gc "$UWT" add u.txt; gc "$UWT" commit -q -m unit; REPO="$SM"
+D="$(mk_disp "$UWT" "{\"into\":\"$SB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup keeps an unmerged linked worktree of a submodule" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: content not proven to be in $SB" && both'
+
+o="$(bash "$S/mc-dispatch.sh" --help 2>&1)"; rc=$?
+check "mc-dispatch --help prints the header comment only" eval '[ $rc -eq 0 ] && has "$o" "--into" && hasnt "$o" "set -euo pipefail" && hasnt "$o" "#!/usr/bin/env"'
+
+SW="$T/sweep-bad"; mkdir -p "$SW"; mk_unit; gc "$REPO" merge -q --no-ff -m merge u
+jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S-1.dispatch.json"
+echo '{"subtype":"success"}' > "$SW/x.run.json"; printf '{"unit":"S-2","worktree":"/tm' > "$SW/bad.json"
+o="$(bash "$S/mc-cleanup.sh" --sweep "$SW" 2>"$T/sweep-bad.err")"; rc=$?; e="$(cat "$T/sweep-bad.err")"
+check "mc-cleanup --sweep counts an unparseable *.json as broken and skips one without unit or worktree" eval '[ $rc -eq 2 ] && gone && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 1 removed, 0 kept, 0 nothing (1 broken, see stderr)" ] && [ "$(printf "%s\n" "$e" | grep -c .)" -eq 1 ] && has "$e" "bad.json" && hasnt "$e" "x.run.json"'
+
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]
