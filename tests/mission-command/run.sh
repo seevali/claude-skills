@@ -32,7 +32,7 @@ placeholder() { printf '# Return: W-1\n\n## Return\n<decisions with their why>\n
 
 mk_disp() { # mk_disp WORKTREE [EXTRA_JSON] → dispatch path; return file is <dir>/ret.md, tracker <dir>/TRACKER.md
   local dir; dir="$(mktemp -d "$T/d.XXXXXX")"
-  jq -n --arg wt "$1" --arg rf "$dir/ret.md" --arg tr "$dir/TRACKER.md" --argjson x "${2:-{\}}" \
+  MSYS2_ARG_CONV_EXCL='*' jq -n --arg wt "$1" --arg rf "$dir/ret.md" --arg tr "$dir/TRACKER.md" --argjson x "${2:-{\}}" \
     '{unit:"W-1",worktree:$wt,return_file:$rf,tracker:$tr,cap:40,reserve:6,gate:"",permission_mode:"bypassPermissions"} + $x' > "$dir/W-1.dispatch.json"
   printf '%s' "$dir/W-1.dispatch.json"
 }
@@ -307,9 +307,15 @@ check "broken dispatch: event: error logged once per worker key" [ "$(grep -c '^
 BASH_BIN="$(command -v bash)"
 check "PATH=/nonexistent: all hooks silent on stderr (finding 12)" bash -c "for h in mc-gauge mc-reserve mc-stop-gate; do e=\$(printf '{}' | PATH=/nonexistent '$BASH_BIN' '$S/'\$h.sh 2>&1); [ -z \"\$e\" ] || exit 1; done"
 mkdir -p "$T/nojq"; for b in bash cat dirname mkdir date tr git grep realpath mv rm; do cp "$(command -v $b)" "$T/nojq/$b"; done
-check "missing jq: one line in errors.log (finding 12)" bash -c "o=\$(printf '{}' | PATH='$T/nojq' MC_HOOK_TMP='$T/nojqtmp' '$BASH_BIN' '$S/mc-reserve.sh' 2>&1); [ -z \"\$o\" ] && [ \$(wc -l < '$T/nojqtmp/errors.log') -eq 1 ] && grep -q 'mc-reserve.sh: jq missing' '$T/nojqtmp/errors.log'"
+# MSYS2 (Git Bash): a copied binary cannot start away from its msys-2.0.dll, so
+# the folder holds exec wrappers instead (still no jq in it), and a drive-form
+# $T (D:/...) would split PATH at its colon.
+NOJQ="$(cd "$T/nojq" && pwd)"
+PATH="$NOJQ" dirname / >/dev/null 2>&1 || { rm -f "$T/nojq"/*; for b in bash cat dirname mkdir date tr git grep realpath mv rm; do
+  printf '#!%s\nexec %s "$@"\n' "$BASH_BIN" "$(command -v $b)" > "$T/nojq/$b"; chmod +x "$T/nojq/$b"; done; }
+check "missing jq: one line in errors.log (finding 12)" bash -c "o=\$(printf '{}' | PATH='$NOJQ' MC_HOOK_TMP='$T/nojqtmp' '$BASH_BIN' '$S/mc-reserve.sh' 2>&1); [ -z \"\$o\" ] && [ \$(wc -l < '$T/nojqtmp/errors.log') -eq 1 ] && grep -q 'mc-reserve.sh: jq missing' '$T/nojqtmp/errors.log'"
 
-check "conductor scripts without jq: exit 2, one line naming the install" bash -c 'for c in mc-dispatch mc-land mc-run; do o=$(PATH="$1" "$2" "$3/$c.sh" x y z 2>&1 >/dev/null); rc=$?; [ $rc -eq 2 ] && [ $(printf "%s\n" "$o" | wc -l) -eq 1 ] && printf "%s" "$o" | grep -qF "winget install jqlang.jq" && printf "%s" "$o" | grep -qF "apt install jq" || exit 1; done' _ "$T/nojq" "$BASH_BIN" "$S"
+check "conductor scripts without jq: exit 2, one line naming the install" bash -c 'for c in mc-dispatch mc-land mc-run; do o=$(PATH="$1" "$2" "$3/$c.sh" x y z 2>&1 >/dev/null); rc=$?; [ $rc -eq 2 ] && [ $(printf "%s\n" "$o" | wc -l) -eq 1 ] && printf "%s" "$o" | grep -qF "winget install jqlang.jq" && printf "%s" "$o" | grep -qF "apt install jq" || exit 1; done' _ "$NOJQ" "$BASH_BIN" "$S"
 
 # --- mc-hook.sh wrapper ---------------------------------------------------------
 WT="$(mk_wt)"; DISP="$(mk_disp "$WT")"; TR="$(mk_transcript 10)"
