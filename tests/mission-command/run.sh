@@ -781,7 +781,7 @@ check "mc-cleanup keeps both when the branch has a commit not in into" bash -c "
 
 mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
-check "mc-cleanup keeps the main working tree" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: main working tree: never removed' && [ -d '$REPO/.git' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+check "mc-cleanup: the main working tree on into itself is nothing and keeps everything" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -qF 'nothing: branch $INTO is $INTO itself: the unit has no worktree or branch of its own' && [ -d '$REPO/.git' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
 
 mk_unit; git -C "$UWT" checkout -q --detach; D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
@@ -872,7 +872,7 @@ check "mc-cleanup removes a branch named -x cleanly" bash -c "[ $rc -eq 0 ] && p
 
 mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\",\"unit\":\"a\\tb\\nc\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
-check "mc-cleanup flattens a tab and newline in unit" bash -c "[ $rc -eq 1 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 1 ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 2 ] && awk -F'\t' 'NR==2 && NF==7 && \$2==\"a b c\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
+check "mc-cleanup flattens a tab and newline in unit" bash -c "[ $rc -eq 0 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 1 ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 2 ] && awk -F'\t' 'NR==2 && NF==7 && \$2==\"a b c\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
 
 # Each case below failed on f159e9d (refuter V3's findings), or let a wrong script pass (V3 Item 3).
 # They run in this shell (check ... eval), reading the fixture variables directly.
@@ -1023,6 +1023,38 @@ jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S
 echo '{"subtype":"success"}' > "$SW/x.run.json"; printf '{"unit":"S-2","worktree":"/tm' > "$SW/bad.json"
 o="$(bash "$S/mc-cleanup.sh" --sweep "$SW" 2>"$T/sweep-bad.err")"; rc=$?; e="$(cat "$T/sweep-bad.err")"
 check "mc-cleanup --sweep counts an unparseable *.json as broken and skips one without unit or worktree" eval '[ $rc -eq 2 ] && gone && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 1 removed, 0 kept, 0 nothing (1 broken, see stderr)" ] && [ "$(printf "%s\n" "$e" | grep -c .)" -eq 1 ] && has "$e" "bad.json" && hasnt "$e" "x.run.json"'
+
+# --- mc-cleanup.sh: a unit on the integration branch itself -----------------------
+# ib_unit → sets IR (main working tree on branch IB) and IW (a linked worktree on branch x with one commit of its own).
+ib_unit() {
+  IR="$(mk_wt)"; IB="$(git -C "$IR" symbolic-ref --short HEAD)"; IW="$(mktemp -d "$T/ibwt.XXXXXX")"; rmdir "$IW"
+  git -C "$IR" worktree add -q -b x "$IW" >/dev/null 2>&1
+  echo x > "$IW/x.txt"; git -C "$IW" add x.txt; git -C "$IW" commit -q -m x >/dev/null 2>&1
+}
+ib_both() { [ -d "$IW" ] && git -C "$IR" show-ref -q --verify refs/heads/x; }
+IBR="branch x is x itself: the unit has no worktree or branch of its own"
+
+ib_unit; D="$(mk_disp "$IW" '{"into":"x"}')"; R="$(dirname "$D")/cleanup.tsv"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: a linked worktree on the into branch itself is nothing, exit 0, worktree and branch stay, one nothing row" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 nothing: $IBR" ] && ib_both && [ "$(wc -l < "$R")" -eq 2 ] && awk -F"\t" "NR==2 && \$3==\"nothing\" && \$4==\"x\"" "$R" | grep -q .'
+
+ib_unit; D="$(mk_disp "$IR" "{\"into\":\"$IB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: the main working tree on the into branch itself is nothing, exit 0" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 nothing: branch $IB is $IB itself: the unit has no worktree or branch of its own" ] && [ -d "$IR/.git" ]'
+
+IR="$(mk_wt)"; git -C "$IR" branch y; git -C "$IR" checkout -q -b m; echo m > "$IR/m.txt"; git -C "$IR" add m.txt; git -C "$IR" commit -q -m m >/dev/null 2>&1
+D="$(mk_disp "$IR" '{"into":"y"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: the main working tree on another branch than into is still kept" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: main working tree: never removed" && git -C "$IR" show-ref -q --verify refs/heads/m'
+
+SW="$T/ib-sweep"; mkdir -p "$SW"; ib_unit
+jq -n --arg w "$IW" '{unit:"S-1",worktree:$w,into:"x"}' > "$SW/S-1.dispatch.json"
+o="$(bash "$S/mc-cleanup.sh" --sweep "$SW")"; rc=$?
+check "mc-cleanup --sweep over a unit on the into branch itself is clean: exit 0, 1 nothing, 0 kept" eval '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 0 removed, 0 kept, 1 nothing" ] && ib_both'
+
+ib_unit; D="$(mk_disp "$IW" '{"into":"x"}')"
+o="$(bash "$S/mc-cleanup.sh" --dry-run "$D")"; rc=$?
+check "mc-cleanup --dry-run on a unit on the into branch itself prints would-nothing and writes no row" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 would-nothing: $IBR" ] && [ ! -e "$(dirname "$D")/cleanup.tsv" ] && ib_both'
 
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]
