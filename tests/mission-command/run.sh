@@ -671,7 +671,49 @@ check "N2: _mc_pid_alive preserves live EPERM PID lock and parallel increments e
   [ -z "$err_out" ] && [ "$(cat "$f")" = "15" ]
 '
 
-# --- mc-cleanup.sh (and mc-dispatch.sh --into) --------------------------------------
+# --- jq that writes CR LF (native Windows jq.exe) --------------------------------
+# A shim named jq, first on PATH for these cases only (crlf CMD...), runs the
+# real jq and ends every output line with CR LF, as a native Windows jq.exe does.
+REAL_JQ="$(command -v jq)"; CRLF_BIN="$T/crlf-bin"; mkdir -p "$CRLF_BIN"
+cat > "$CRLF_BIN/jq" <<SHIM
+#!/usr/bin/env bash
+"$REAL_JQ" "\$@" | awk '{ printf "%s\r\n", \$0 }'
+exit "\${PIPESTATUS[0]}"
+SHIM
+chmod +x "$CRLF_BIN/jq"
+crlf() { PATH="$CRLF_BIN:$PATH" "$@"; }
+lib() { crlf bash -c '. "$1/mc-hook-lib.sh"; shift; "$@"' _ "$S" "$@"; }
+CJ="$T/crlf.json"; printf '{"a":["x","y"],"m":"l1\\nl2"}' > "$CJ"
+check "CR LF: the shim ends every line with CR LF (control)" [ "$(crlf jq -r '.a[]' "$CJ" | od -An -c | tr -d ' \n')" = 'x\r\ny\r\n' ]
+check "CR LF: mc_jq returns a list with no CR" [ "$(lib mc_jq -r '.a[]' "$CJ")" = $'x\ny' ]
+check "CR LF: mc_jq returns a multi-line string with no CR" [ "$(lib mc_jq -r '.m' "$CJ")" = $'l1\nl2' ]
+o="$(lib mc_jq -r -e '.a[], .missing' "$CJ" 2>/dev/null)"; rc=$?
+check "CR LF: mc_jq keeps jq's exit status (-e ending on a missing key is 1) and its lines lose the CR" [ "$rc" -eq 1 -a "$o" = $'x\ny\nnull' ]
+rc_real="$(printf '{"a":1}\n{"a":2}\n{bad' | jq -r .a >/dev/null 2>&1; echo $?)"; o="$(printf '{"a":1}\n{"a":2}\n{bad' | lib mc_jq -r .a 2>/dev/null)"; rc=$?
+check "CR LF: mc_jq keeps jq's exit status on a parse error and the lines before it lose the CR" [ "$rc_real" -ne 0 -a "$rc" -eq "$rc_real" -a "$o" = $'1\n2' ]
+check "CR LF: mc_jq passes stdin through, its lines without CR" [ "$(printf '{"s":["a","b"]}' | lib mc_jq -r '.s[]')" = $'a\nb' ]
+WT="$(mk_wt)"; mkdir -p "$WT/src" "$WT/docs" "$WT/tests"; echo s > "$WT/src/a.ts"; echo d > "$WT/docs/a.md"; echo t > "$WT/tests/a.test"
+git -C "$WT" add -A && git -C "$WT" commit -q -m layout >/dev/null 2>&1
+DISP="$(mk_disp "$WT" "$(jq -nc --arg b "$(git -C "$WT" rev-parse HEAD)" '{owns:["src","docs"],base:$b,gate:"true"}')")"; RF="$(dirname "$DISP")/ret.md"; filled "$RF"
+echo code > "$WT/src/a.ts"; echo skip > "$WT/tests/a.test"; git -C "$WT" add -A; git -C "$WT" commit -q -m 'wip: unit'
+o="$(crlf bash "$S/mc-land.sh" "$DISP" 2>&1)"
+check "CR LF: mc-land with two owns pathspecs names only the file outside them" bash -c "grep -qx -- '- outside owns: 1 (tests/a.test)' '$RF' && printf '%s' '$o' | grep -q ' outside=1\$'"
+WT="$(mk_wt)"; mkdir -p "$WT/unit" "$WT/other"; DISP="$(mk_disp "$WT" '{"scope":["unit"]}')"; filled "$(dirname "$DISP")/ret.md"
+echo dirt > "$WT/unit/y.txt"; echo dirt > "$WT/other/x.txt"
+crlf bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+check "CR LF: mc-land commits dirt inside the scope as the wip leftovers commit" bash -c "git -C '$WT' log -1 --format=%s | grep -qF 'wip(W-1)' && [ \"\$(git -C '$WT' show --name-only --format= HEAD)\" = unit/y.txt ] && git -C '$WT' status --porcelain | grep -q other/"
+WT="$(mk_wt)"; mkdir -p "$WT/unit" "$WT/other"; DISP="$(mk_disp "$WT" '{"scope":["unit"]}')"; filled "$(dirname "$DISP")/ret.md"; TR="$(mk_transcript 20 "$T/crlf-tr.jsonl" "$DISP")"
+echo dirt > "$WT/unit/y.txt"
+check "CR LF: stop gate with a scope blocks on dirt inside it" has "$(crlf stop "$TR")" "dirty worktree: 1 paths"
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT")"; filled "$(dirname "$DISP")/ret.md"; TR="$(mk_transcript 36 "$T/crlf-tr36.jsonl" "$DISP")"; INWT="$(jq -nc --arg c "$WT" '{cwd:$c}')"
+check "CR LF: reserve allows a multi-line git commit -F - heredoc" empty "$(crlf pre_bash "$TR" "git -C $WT commit -F - <<'EOF'
+subject
+body line
+EOF" "$INWT")"
+check "CR LF: reserve still denies a non-landing command (control)" denied "$(crlf pre_bash "$TR" "pnpm test" "$INWT")"
+check "CR LF: PATH is restored, later sections run the real jq" [ "$(command -v jq)" = "$REAL_JQ" ]
+
+# --- mc-cleanup.sh (and mc-dispatch.sh --into)--------------------------------------
 WT="$(mk_wt)"
 (cd "$P" && HOME="$T/home" bash "$S/mc-dispatch.sh" --unit W-IN --agent fake --worktree "$WT" --return "$T/rin/W-IN.md" --out "$T/rin/W-IN.dispatch.json" --into main) >/dev/null
 check "mc-dispatch --into records into" jq -e '.into == "main"' "$T/rin/W-IN.dispatch.json"

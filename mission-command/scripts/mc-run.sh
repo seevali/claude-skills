@@ -26,7 +26,7 @@ done
 disp="$(mc_norm_path "${args[0]}")"; agent="${args[1]}"; brief="$(mc_norm_path "${args[2]}")"
 [ -f "$disp" ] || die "no dispatch file: $disp"
 [ -f "$brief" ] || die "no brief file: $brief"
-f() { jq -r --arg f "$1" '.[$f] // empty' "$disp"; }
+f() { mc_jq -r --arg f "$1" '.[$f] // empty' "$disp"; }
 unit="$(f unit)"; wt="$(mc_norm_path "$(f worktree)")"; cap="$(f cap)"; mode="$(f permission_mode)"
 [ -n "$unit" ] && [ -n "$wt" ] && [ -n "$cap" ] || die "dispatch lacks unit, worktree or cap"
 [ -n "$mode" ] || mode=bypassPermissions
@@ -131,7 +131,7 @@ fi
 ( cd "$wt" && "${cmd[@]}" < /dev/null ) > "$out"
 rc=$?
 if [ "$harness" = "agy" ]; then
-  cid="$(jq -r '.conversation_id // empty' "$out" 2>/dev/null)"
+  cid="$(mc_jq -r '.conversation_id // empty' "$out" 2>/dev/null)"
   if [ -n "$cid" ]; then
     safe_cid="$(printf '%s' "$cid" | tr -c 'A-Za-z0-9._-' '_')"
     rm -rf "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.turns" \
@@ -139,8 +139,8 @@ if [ "$harness" = "agy" ]; then
            "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.stop_blocked" \
            "${MC_HOOK_TMP:-/tmp/mc-hooks}/$safe_cid.dispatch" 2>/dev/null || true
   fi
-  status="$(jq -r '.status // .subtype // empty' "$out" 2>/dev/null)"
-  turns="$(jq -r '.num_turns // .turns // empty' "$out" 2>/dev/null)"
+  status="$(mc_jq -r '.status // .subtype // empty' "$out" 2>/dev/null)"
+  turns="$(mc_jq -r '.num_turns // .turns // empty' "$out" 2>/dev/null)"
   gauge="$(head -1 "$disp.gauge" 2>/dev/null)"
   printf '[mc-run] %s: status=%s turns=%s gauge: %s\n' "$unit" "${status:-unknown}" "${turns:-?}" "${gauge:-none}"
   if [ "$status" = "error_max_turns" ] || grep -qE '^event: [^ ]+ cap [0-9]+$' "$disp.gauge" 2>/dev/null; then
@@ -151,8 +151,8 @@ if [ "$harness" = "agy" ]; then
   [ -s "$out" ] && jq -e . "$out" >/dev/null 2>&1 || exit 1
   exit 0
 fi
-subtype="$(jq -r '.subtype // empty' "$out" 2>/dev/null)"
-turns="$(jq -r '.num_turns // empty' "$out" 2>/dev/null)"
+subtype="$(mc_jq -r '.subtype // empty' "$out" 2>/dev/null)"
+turns="$(mc_jq -r '.num_turns // empty' "$out" 2>/dev/null)"
 gauge="$(head -1 "$disp.gauge" 2>/dev/null)"
 printf '[mc-run] %s: subtype=%s num_turns=%s gauge: %s\n' "$unit" "${subtype:-unknown}" "${turns:-?}" "${gauge:-none}"
 [ "$subtype" = "error_max_turns" ] && exit 3

@@ -63,7 +63,7 @@ ck() {
 judge() {
   local disp="$1" wt landing top main b_into into_ref head
   result="" detail="" reason="" branch="" tip="" into="" unit="" err=""
-  f() { jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$disp" 2>/dev/null; }
+  f() { mc_jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$disp" 2>/dev/null; }
   [ -f "$disp" ] || { err="no dispatch file: $disp"; return 2; }
   jq -e 'type == "object"' "$disp" >/dev/null 2>&1 || { err="dispatch is not a JSON object: $disp"; return 2; }
   unit="$(f unit)"; wt="$(f worktree)"; landing="$(f landing)"
