@@ -72,10 +72,9 @@ The worker's report, at `return_file`. The worker creates it on its first turn a
 
 ## Return
 <decisions with their why, changes with their proof, commands and counts — real content>
-
-## Landing
-<appended by mc-land.sh only, which the conductor runs after every return>
 ```
+
+`mc-land.sh`, which the conductor runs after every return, appends a `## Landing` section after the return; the worker never writes that heading.
 
 The stop gate's rule for "filled" is under the stop gate below.
 
@@ -88,6 +87,10 @@ turns=17 cap=40 reserve_at=35 updated=2026-09-27T10:11:12Z
 ```
 
 Only that first line is rewritten on each call. Any hook event worth recording (a stop-gate block, a release, an internal error) is appended below it, prefixed `event:`, and survives later rewrites. The conductor and `mc-land.sh` read this file for the true turn count; they never trust the worker's own report of it.
+
+### The landed marker
+
+`<dispatch file>.landed`, one line: the summary line `mc-land.sh` printed when it landed the dispatch. `mc-land.sh` writes it directly after appending the outcome row; `mc-dispatch.sh` removes it whenever it writes the dispatch file again, so a re-dispatched unit lands again. It is the only thing `mc-land.sh` reads to decide that a dispatch is already landed; a `## Landing` heading in the return file is never that test.
 
 ### Hook scratch
 
@@ -143,7 +146,7 @@ Reads `maxTurns:` from `<cwd>/.claude/agents/<agent>.md`, else the copy shipped 
 
 ### `mc-land.sh <dispatch.json>`
 
-The conductor's one command after every worker returns, capped or not (until 1.5.0 it was run only for a capped worker, which left the gate result of every other worker resting on that worker's own report). In the worktree: if dirty (within `scope` when set), `git add -A [-- <scope>] && git commit -q -m "wip(<unit>): capped worker's leftovers, unreviewed"`; read `turns` from the gauge file; if `gate` is non-empty, run it in the worktree with output to `<dispatch dir>/<unit>.gate.log`; append a `## Landing` section to the return file (date, turns, leftover commit hash or `clean`, gate exit code and log path, files outside `owns`); append one outcome row to `<dispatch dir>/outcomes.tsv`; when the return file is inside the worktree, commit that append too as `land(<unit>): landing record`; print one summary line. Idempotent: when `## Landing` already exists it neither commits, nor runs the gate, nor appends to either file; it prints the existing summary. Never pushes, never touches the tracker.
+The conductor's one command after every worker returns, capped or not (until 1.5.0 it was run only for a capped worker, which left the gate result of every other worker resting on that worker's own report). In the worktree: if dirty (within `scope` when set), `git add -A [-- <scope>] && git commit -q -m "wip(<unit>): capped worker's leftovers, unreviewed"`; read `turns` from the gauge file; if `gate` is non-empty, run it in the worktree with output to `<dispatch dir>/<unit>.gate.log`; append a `## Landing` section to the return file (date, turns, leftover commit hash or `clean`, gate exit code and log path, files outside `owns`); append one outcome row to `<dispatch dir>/outcomes.tsv`; when the return file is inside the worktree, commit that append too as `land(<unit>): landing record`; print one summary line. Idempotent: when the landed marker `<dispatch file>.landed` exists and is not empty it neither commits, nor runs the gate, nor appends to either file, and prints the marker's first line followed by ` (already landed; nothing done)`; a `## Landing` heading already in the return file without the marker does not stop the landing, and the appended section then ends with `- note: the return file already had a "## Landing" heading before this landing`. Never pushes, never touches the tracker.
 
 **The owns check.** With `owns` and `base` both in the dispatch, the script takes `git diff --name-only <base> HEAD` (after the leftovers commit, so a capped worker's leftovers are included), removes the files matching the `owns` pathspecs, and removes the return file and the tracker when they live inside the worktree, since those are the worker's to write. What remains is listed in `## Landing` as `- outside owns: 2 (tests/a.test, ci/build.yml)`, or `- outside owns: none`; without `owns` or `base` the line is `- outside owns: not checked (no owns or no base in the dispatch)`. The summary line ends `outside=<count|unchecked>`. The script reports and never reverts: a file outside `owns` is a blocker for the conductor to rule on (SKILL.md, "The gate is part of the diff"). Only committed changes are compared; uncommitted dirt outside `scope` is left alone and stays out of the list.
 

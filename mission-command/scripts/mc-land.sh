@@ -4,7 +4,8 @@
 # unit's "owns", run the gate, append '## Landing' to the return file, append
 # one outcome row to <dispatch dir>/outcomes.tsv, print one summary line.
 # Never pushes, never touches the tracker.
-# Idempotent: a return file that already has '## Landing' is only summarised.
+# Idempotent: when <dispatch.json>.landed (written by this script) exists and is
+# not empty, its saved summary is printed and nothing else is done.
 set -uo pipefail
 
 die() { printf 'mc-land: %s\n' "$*" >&2; exit 2; }
@@ -18,7 +19,8 @@ usage="usage: mc-land.sh <dispatch.json>
   file is inside the worktree, commits that as land(<unit>): landing record.
   With \"owns\" and \"base\" in the dispatch it lists every file changed since
   base that is outside owns. Appends one row to <dispatch dir>/outcomes.tsv.
-  Idempotent: when '## Landing' already exists it only prints the summary."
+  Idempotent: when <dispatch.json>.landed exists and is not empty (this script
+  writes it after the outcome row) it only prints the saved summary."
 [ $# -eq 1 ] || die "$usage"
 disp="$(mc_norm_path "$1")"
 [ -f "$disp" ] || die "no dispatch file: $disp"
@@ -32,17 +34,16 @@ owns=(); while IFS= read -r s; do [ -n "$s" ] && owns+=("$s"); done < <(f owns)
 git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || die "worktree is not a git repository: $wt"
 ddir="$(dirname "$disp")"
 
-# Already landed: print the existing summary, change nothing.
-if [ -f "$rf" ] && grep -q '^## Landing' "$rf"; then
-  sec="$(sed -n '/^## Landing/,$p' "$rf")"
-  l_turns="$(printf '%s\n' "$sec" | sed -n 's/^- turns: \([^ ]*\) of \([^ ]*\).*/\1\/\2/p' | head -1)"
-  l_left="$(printf '%s\n' "$sec" | sed -n 's/^- leftovers: //p' | head -1)"
-  l_gate="$(printf '%s\n' "$sec" | sed -n 's/^- gate: exit \([^,]*\), log \(.*\)/\1 log=\2/p; s/^- gate: none$/none/p' | head -1)"
-  l_out="$(printf '%s\n' "$sec" | sed -n 's/^- outside owns: \([^ ]*\).*/\1/p' | head -1)"
-  case "$l_out" in not) l_out=unchecked ;; none) l_out=0 ;; esac
-  printf '[mc-land] %s: turns=%s leftovers=%s gate=%s outside=%s (already landed; nothing done)\n' "$unit" "${l_turns:-?}" "${l_left:-?}" "${l_gate:-?}" "${l_out:-?}"
+# Already landed: this script's own marker, never a heading in the worker's
+# return file. Print the saved summary, change nothing.
+marker="$disp.landed"
+if [ -s "$marker" ]; then
+  printf '%s (already landed; nothing done)\n' "$(head -n 1 "$marker")"
   exit 0
 fi
+# A '## Landing' heading already in the return file and no marker: land anyway, note it.
+prior_heading=""
+[ -f "$rf" ] && grep -q '^## Landing' "$rf" && prior_heading=1
 
 # Leftovers.
 leftovers="clean"
@@ -96,6 +97,7 @@ fi
   printf -- '- leftovers: %s\n' "$leftovers"
   if [ -n "$gate" ]; then printf -- '- gate: exit %s, log %s\n' "$gate_code" "$log"; else printf -- '- gate: none\n'; fi
   printf -- '- outside owns: %s\n' "$outside_line"
+  if [ -n "$prior_heading" ]; then printf -- '- note: the return file already had a "## Landing" heading before this landing\n'; fi
 } >> "$rf"
 
 # One outcome row per dispatch, from the artifacts only (never the worker's own
@@ -114,6 +116,8 @@ rows="$ddir/outcomes.tsv"
 [ -s "$rows" ] || printf 'date\tunit\tagent\tversion\tturns\tcap\tended\tgate\toutside_owns\tleftovers\n' >> "$rows"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$unit" "${agent:-?}" "${version:-?}" \
   "$turns" "${cap:-?}" "$ended" "$gate_code" "$outside" "$leftovers" >> "$rows"
+summary="$(printf '[mc-land] %s: turns=%s/%s leftovers=%s gate=%s%s outside=%s' "$unit" "$turns" "${cap:-?}" "$leftovers" "$gate_code" "${log:+ log=$log}" "$outside")"
+printf '%s\n' "$summary" > "$marker"
 
 # A return file inside the worktree would leave it dirty again: commit the record.
 rwt="$(mc_norm_path "$wt")"; rrf="$(mc_norm_path "$rf")"
@@ -122,5 +126,5 @@ case "$rrf" in "$rwt"/*)
     || printf 'mc-land: could not commit the landing record in %s\n' "$wt" >&2 ;;
 esac
 
-printf '[mc-land] %s: turns=%s/%s leftovers=%s gate=%s%s outside=%s\n' "$unit" "$turns" "${cap:-?}" "$leftovers" "$gate_code" "${log:+ log=$log}" "$outside"
+printf '%s\n' "$summary"
 exit 0

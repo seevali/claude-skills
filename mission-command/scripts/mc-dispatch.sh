@@ -113,6 +113,8 @@ jq -n --arg unit "$unit" --arg agent "$agent" --arg worktree "$worktree" --arg r
   + (if $owns != null then {owns: $owns} else {} end)
   + (if $base != "" then {base: $base} else {} end)
   + (if $into != "" then {into: $into} else {} end)' > "$out"
+# A dispatch written again is a new dispatch: it lands again.
+rm -f "$out.landed"
 
 if [ ! -e "$ret" ]; then
   mkdir -p "$(dirname "$ret")"

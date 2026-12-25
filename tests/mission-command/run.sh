@@ -359,6 +359,26 @@ check "mc-land: inside owns only, the return file and tracker in the worktree ne
 WT="$(mk_owned)"; DISP="$(owned_disp "$WT")"; filled "$(dirname "$DISP")/ret.md"; echo 'turns=30 cap=40 reserve_at=35 updated=x' > "$DISP.gauge"; echo dirt > "$WT/src/a.ts"
 bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
 check "mc-land: work left for the script to commit makes the row unlanded" bash -c "awk -F'\t' 'NR==2 && \$7==\"unlanded\" && \$9==0' '$(dirname "$DISP")/outcomes.tsv' | grep -q ."
+# "Already landed" is the script's own marker, never a heading the worker wrote (B1).
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"gate":"test -f base.txt"}')"; D="$(dirname "$DISP")"; RF="$D/ret.md"
+printf '# Return: W-1\n\n## Return\nDid the thing because of the reason.\nChanged foo.ts; test passed 12/12.\nCommand: bash tests/run.sh, 30 cases.\n\n## Landing\nturns: 9\ncommit: abc\ngate: 0\n' > "$RF"; echo left > "$WT/left.txt"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land: a worker-written '## Landing' heading without the marker still lands: gate runs, leftovers committed, one row" bash -c "[ -f '$D/W-1.gate.log' ] && [ -z \"\$(git -C '$WT' status --porcelain)\" ] && git -C '$WT' log -1 --format=%s | grep -qF 'wip(W-1)' && [ \$(wc -l < '$D/outcomes.tsv') -eq 2 ]"
+check "mc-land: after a worker-written heading its own section is appended with the note line" bash -c "[ \$(grep -c '^## Landing' '$RF') -eq 2 ] && grep -q '^- date: ' '$RF' && grep -A1 -- '^- outside owns: ' '$RF' | tail -n 1 | grep -qxF -- '- note: the return file already had a \"## Landing\" heading before this landing'"
+check "mc-land: the summary after a worker-written heading does not say already landed" bash -c "printf '%s' '$o' | grep -q '^\[mc-land\] W-1: ' && ! printf '%s' '$o' | grep -q 'already landed'"
+check "mc-land: after a landing the marker holds exactly the printed summary line" bash -c "[ -n '$o' ] && [ \"\$(cat '$DISP.landed')\" = '$o' ]"
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"gate":"true"}')"; D="$(dirname "$DISP")"; RF="$D/ret.md"; filled "$RF"; echo left > "$WT/left.txt"
+echo '[mc-land] W-1: turns=7/40 leftovers=clean gate=0 log=/x/W-1.gate.log outside=0' > "$DISP.landed"; H1="$(git -C "$WT" rev-parse HEAD)"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land: the marker alone means already landed: no commit, no gate, no row, no section" bash -c "[ \"\$(git -C '$WT' rev-parse HEAD)\" = '$H1' ] && git -C '$WT' status --porcelain | grep -q left.txt && [ ! -e '$D/W-1.gate.log' ] && [ ! -e '$D/outcomes.tsv' ] && ! grep -q '^## Landing' '$RF'"
+check "mc-land: the marker alone prints the saved line with (already landed; nothing done)" [ "$o" = "[mc-land] W-1: turns=7/40 leftovers=clean gate=0 log=/x/W-1.gate.log outside=0 (already landed; nothing done)" ]
+WT="$(mk_wt)"; D="$(mktemp -d "$T/d.XXXXXX")"; DISP="$D/W-3.dispatch.json"
+redispatch() { bash "$S/mc-dispatch.sh" --unit W-3 --agent fake --cap 40 --worktree "$WT" --return "$D/ret.md" --gate "true" --out "$DISP" >/dev/null 2>&1; }
+redispatch; filled "$D/ret.md"; bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+m_before="$([ -s "$DISP.landed" ] && echo yes)"; rm -f "$D/W-3.gate.log"; redispatch
+check "mc-dispatch written again with the same --out removes the landed marker" bash -c "[ '$m_before' = yes ] && [ ! -e '$DISP.landed' ]"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land after a re-dispatch lands again: the gate runs again and outcomes.tsv has a second row" bash -c "[ -f '$D/W-3.gate.log' ] && [ \$(awk -F'\t' '\$2==\"W-3\"' '$D/outcomes.tsv' | wc -l) -eq 2 ] && ! printf '%s' '$o' | grep -q 'already landed' && [ -s '$DISP.landed' ]"
 
 # --- mc-dispatch.sh -------------------------------------------------------------
 P="$T/proj"; mkdir -p "$P/.claude/agents" "$T/home/.claude/agents"
