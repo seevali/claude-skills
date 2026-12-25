@@ -63,6 +63,18 @@ mc_require_jq() {
   return 1
 }
 
+# mc_jq ARGS...: jq for text the shell reads. A native Windows jq.exe ends
+# every output line with CR LF, and a CR left on a list element or inside
+# a multi-line value breaks every comparison and pathspec made from it.
+# Exit status is jq's.
+mc_jq() {
+  local out rc
+  out="$(jq "$@")"; rc=$?
+  out="${out//$'\r'/}"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return $rc
+}
+
 # The dispatch fields every guarding hook needs. Returns 1 and logs
 # `event: error` when one is missing (an unreadable dispatch reads as empty),
 # once per worker key: $MC_TMP/<key>.errlogged marks it logged.
@@ -89,7 +101,7 @@ mc_read_input() {
 
 # jq over the hook input; empty on any failure.
 mc_in() {
-  printf '%s' "$MC_IN" | jq -r "$1 // empty" 2>/dev/null || true
+  printf '%s' "$MC_IN" | mc_jq -r "$1 // empty" 2>/dev/null || true
 }
 
 # Worker key: conversationId (agy), or agent_id / session_id (claude).
@@ -142,7 +154,7 @@ mc_dispatch() {
     fi
     tr="$(mc_transcript)"
     if [ -z "$p" ] && [ -n "$tr" ] && [ -f "$tr" ]; then
-      p="$(jq -rRn '
+      p="$(mc_jq -rRn '
           first(inputs | fromjson?
             | select(type == "object")
             | .. | strings
@@ -159,7 +171,7 @@ mc_dispatch() {
   fi
   tr="$(mc_transcript)"
   [ -n "$tr" ] && [ -f "$tr" ] || return 0
-  p="$(jq -rRn '
+  p="$(mc_jq -rRn '
       first(inputs | fromjson? | select(type == "object" and .type == "user")
         | .message.content
         | if type == "string" then .
@@ -285,7 +297,7 @@ mc_assistant_ids() {
   local tr
   tr="$(mc_transcript)"
   [ -n "$tr" ] && [ -f "$tr" ] || return 0
-  jq -rRn '[inputs | fromjson? | select(type == "object" and .type == "assistant") | .message.id // empty] | unique | length' "$tr" 2>/dev/null || true
+  mc_jq -rRn '[inputs | fromjson? | select(type == "object" and .type == "assistant") | .message.id // empty] | unique | length' "$tr" 2>/dev/null || true
 }
 
 # The turn the model is in right now. Under claude: distinct assistant ids + 1
@@ -300,14 +312,14 @@ mc_turns() {
       printf '%s' "$c"
       return 0
     fi
-    inv="$(printf '%s' "$MC_IN" | jq -r 'if .invocationNum != null then .invocationNum else empty end' 2>/dev/null || true)"
+    inv="$(printf '%s' "$MC_IN" | mc_jq -r 'if .invocationNum != null then .invocationNum else empty end' 2>/dev/null || true)"
     case "$inv" in
       ''|*[!0-9]*) ;;
       *) printf '%s' $(( inv + 1 )); return 0 ;;
     esac
     tr="$(mc_transcript)"
     if [ -n "$tr" ] && [ -f "$tr" ]; then
-      n="$(jq -rRn '
+      n="$(mc_jq -rRn '
         [inputs | fromjson? | select(type == "object")
          | select(.type == "assistant" or .type == "model" or .role == "assistant" or .role == "model" or .message.role == "assistant" or .message.role == "model")]
         | if length == 0 then 0
@@ -332,7 +344,7 @@ mc_field() {
   local d
   d="$(mc_dispatch)"
   [ -n "$d" ] && [ -f "$d" ] || return 0
-  jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$d" 2>/dev/null || true
+  mc_jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$d" 2>/dev/null || true
 }
 
 # Rewrite the gauge line; keep any event: lines already below it.

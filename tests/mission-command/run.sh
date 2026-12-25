@@ -32,7 +32,7 @@ placeholder() { printf '# Return: W-1\n\n## Return\n<decisions with their why>\n
 
 mk_disp() { # mk_disp WORKTREE [EXTRA_JSON] → dispatch path; return file is <dir>/ret.md, tracker <dir>/TRACKER.md
   local dir; dir="$(mktemp -d "$T/d.XXXXXX")"
-  jq -n --arg wt "$1" --arg rf "$dir/ret.md" --arg tr "$dir/TRACKER.md" --argjson x "${2:-{\}}" \
+  MSYS2_ARG_CONV_EXCL='*' jq -n --arg wt "$1" --arg rf "$dir/ret.md" --arg tr "$dir/TRACKER.md" --argjson x "${2:-{\}}" \
     '{unit:"W-1",worktree:$wt,return_file:$rf,tracker:$tr,cap:40,reserve:6,gate:"",permission_mode:"bypassPermissions"} + $x' > "$dir/W-1.dispatch.json"
   printf '%s' "$dir/W-1.dispatch.json"
 }
@@ -307,9 +307,15 @@ check "broken dispatch: event: error logged once per worker key" [ "$(grep -c '^
 BASH_BIN="$(command -v bash)"
 check "PATH=/nonexistent: all hooks silent on stderr (finding 12)" bash -c "for h in mc-gauge mc-reserve mc-stop-gate; do e=\$(printf '{}' | PATH=/nonexistent '$BASH_BIN' '$S/'\$h.sh 2>&1); [ -z \"\$e\" ] || exit 1; done"
 mkdir -p "$T/nojq"; for b in bash cat dirname mkdir date tr git grep realpath mv rm; do cp "$(command -v $b)" "$T/nojq/$b"; done
-check "missing jq: one line in errors.log (finding 12)" bash -c "o=\$(printf '{}' | PATH='$T/nojq' MC_HOOK_TMP='$T/nojqtmp' '$BASH_BIN' '$S/mc-reserve.sh' 2>&1); [ -z \"\$o\" ] && [ \$(wc -l < '$T/nojqtmp/errors.log') -eq 1 ] && grep -q 'mc-reserve.sh: jq missing' '$T/nojqtmp/errors.log'"
+# MSYS2 (Git Bash): a copied binary cannot start away from its msys-2.0.dll, so
+# the folder holds exec wrappers instead (still no jq in it), and a drive-form
+# $T (D:/...) would split PATH at its colon.
+NOJQ="$(cd "$T/nojq" && pwd)"
+PATH="$NOJQ" dirname / >/dev/null 2>&1 || { rm -f "$T/nojq"/*; for b in bash cat dirname mkdir date tr git grep realpath mv rm; do
+  printf '#!%s\nexec %s "$@"\n' "$BASH_BIN" "$(command -v $b)" > "$T/nojq/$b"; chmod +x "$T/nojq/$b"; done; }
+check "missing jq: one line in errors.log (finding 12)" bash -c "o=\$(printf '{}' | PATH='$NOJQ' MC_HOOK_TMP='$T/nojqtmp' '$BASH_BIN' '$S/mc-reserve.sh' 2>&1); [ -z \"\$o\" ] && [ \$(wc -l < '$T/nojqtmp/errors.log') -eq 1 ] && grep -q 'mc-reserve.sh: jq missing' '$T/nojqtmp/errors.log'"
 
-check "conductor scripts without jq: exit 2, one line naming the install" bash -c 'for c in mc-dispatch mc-land mc-run; do o=$(PATH="$1" "$2" "$3/$c.sh" x y z 2>&1 >/dev/null); rc=$?; [ $rc -eq 2 ] && [ $(printf "%s\n" "$o" | wc -l) -eq 1 ] && printf "%s" "$o" | grep -qF "winget install jqlang.jq" && printf "%s" "$o" | grep -qF "apt install jq" || exit 1; done' _ "$T/nojq" "$BASH_BIN" "$S"
+check "conductor scripts without jq: exit 2, one line naming the install" bash -c 'for c in mc-dispatch mc-land mc-run; do o=$(PATH="$1" "$2" "$3/$c.sh" x y z 2>&1 >/dev/null); rc=$?; [ $rc -eq 2 ] && [ $(printf "%s\n" "$o" | wc -l) -eq 1 ] && printf "%s" "$o" | grep -qF "winget install jqlang.jq" && printf "%s" "$o" | grep -qF "apt install jq" || exit 1; done' _ "$NOJQ" "$BASH_BIN" "$S"
 
 # --- mc-hook.sh wrapper ---------------------------------------------------------
 WT="$(mk_wt)"; DISP="$(mk_disp "$WT")"; TR="$(mk_transcript 10)"
@@ -359,6 +365,26 @@ check "mc-land: inside owns only, the return file and tracker in the worktree ne
 WT="$(mk_owned)"; DISP="$(owned_disp "$WT")"; filled "$(dirname "$DISP")/ret.md"; echo 'turns=30 cap=40 reserve_at=35 updated=x' > "$DISP.gauge"; echo dirt > "$WT/src/a.ts"
 bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
 check "mc-land: work left for the script to commit makes the row unlanded" bash -c "awk -F'\t' 'NR==2 && \$7==\"unlanded\" && \$9==0' '$(dirname "$DISP")/outcomes.tsv' | grep -q ."
+# "Already landed" is the script's own marker, never a heading the worker wrote (B1).
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"gate":"test -f base.txt"}')"; D="$(dirname "$DISP")"; RF="$D/ret.md"
+printf '# Return: W-1\n\n## Return\nDid the thing because of the reason.\nChanged foo.ts; test passed 12/12.\nCommand: bash tests/run.sh, 30 cases.\n\n## Landing\nturns: 9\ncommit: abc\ngate: 0\n' > "$RF"; echo left > "$WT/left.txt"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land: a worker-written '## Landing' heading without the marker still lands: gate runs, leftovers committed, one row" bash -c "[ -f '$D/W-1.gate.log' ] && [ -z \"\$(git -C '$WT' status --porcelain)\" ] && git -C '$WT' log -1 --format=%s | grep -qF 'wip(W-1)' && [ \$(wc -l < '$D/outcomes.tsv') -eq 2 ]"
+check "mc-land: after a worker-written heading its own section is appended with the note line" bash -c "[ \$(grep -c '^## Landing' '$RF') -eq 2 ] && grep -q '^- date: ' '$RF' && grep -A1 -- '^- outside owns: ' '$RF' | tail -n 1 | grep -qxF -- '- note: the return file already had a \"## Landing\" heading before this landing'"
+check "mc-land: the summary after a worker-written heading does not say already landed" bash -c "printf '%s' '$o' | grep -q '^\[mc-land\] W-1: ' && ! printf '%s' '$o' | grep -q 'already landed'"
+check "mc-land: after a landing the marker holds exactly the printed summary line" bash -c "[ -n '$o' ] && [ \"\$(cat '$DISP.landed')\" = '$o' ]"
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT" '{"gate":"true"}')"; D="$(dirname "$DISP")"; RF="$D/ret.md"; filled "$RF"; echo left > "$WT/left.txt"
+echo '[mc-land] W-1: turns=7/40 leftovers=clean gate=0 log=/x/W-1.gate.log outside=0' > "$DISP.landed"; H1="$(git -C "$WT" rev-parse HEAD)"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land: the marker alone means already landed: no commit, no gate, no row, no section" bash -c "[ \"\$(git -C '$WT' rev-parse HEAD)\" = '$H1' ] && git -C '$WT' status --porcelain | grep -q left.txt && [ ! -e '$D/W-1.gate.log' ] && [ ! -e '$D/outcomes.tsv' ] && ! grep -q '^## Landing' '$RF'"
+check "mc-land: the marker alone prints the saved line with (already landed; nothing done)" [ "$o" = "[mc-land] W-1: turns=7/40 leftovers=clean gate=0 log=/x/W-1.gate.log outside=0 (already landed; nothing done)" ]
+WT="$(mk_wt)"; D="$(mktemp -d "$T/d.XXXXXX")"; DISP="$D/W-3.dispatch.json"
+redispatch() { bash "$S/mc-dispatch.sh" --unit W-3 --agent fake --cap 40 --worktree "$WT" --return "$D/ret.md" --gate "true" --out "$DISP" >/dev/null 2>&1; }
+redispatch; filled "$D/ret.md"; bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+m_before="$([ -s "$DISP.landed" ] && echo yes)"; rm -f "$D/W-3.gate.log"; redispatch
+check "mc-dispatch written again with the same --out removes the landed marker" bash -c "[ '$m_before' = yes ] && [ ! -e '$DISP.landed' ]"
+o="$(bash "$S/mc-land.sh" "$DISP")"
+check "mc-land after a re-dispatch lands again: the gate runs again and outcomes.tsv has a second row" bash -c "[ -f '$D/W-3.gate.log' ] && [ \$(awk -F'\t' '\$2==\"W-3\"' '$D/outcomes.tsv' | wc -l) -eq 2 ] && ! printf '%s' '$o' | grep -q 'already landed' && [ -s '$DISP.landed' ]"
 
 # --- mc-dispatch.sh -------------------------------------------------------------
 P="$T/proj"; mkdir -p "$P/.claude/agents" "$T/home/.claude/agents"
@@ -671,7 +697,49 @@ check "N2: _mc_pid_alive preserves live EPERM PID lock and parallel increments e
   [ -z "$err_out" ] && [ "$(cat "$f")" = "15" ]
 '
 
-# --- mc-cleanup.sh (and mc-dispatch.sh --into) --------------------------------------
+# --- jq that writes CR LF (native Windows jq.exe) --------------------------------
+# A shim named jq, first on PATH for these cases only (crlf CMD...), runs the
+# real jq and ends every output line with CR LF, as a native Windows jq.exe does.
+REAL_JQ="$(command -v jq)"; CRLF_BIN="$T/crlf-bin"; mkdir -p "$CRLF_BIN"
+cat > "$CRLF_BIN/jq" <<SHIM
+#!/usr/bin/env bash
+"$REAL_JQ" "\$@" | awk '{ printf "%s\r\n", \$0 }'
+exit "\${PIPESTATUS[0]}"
+SHIM
+chmod +x "$CRLF_BIN/jq"
+crlf() { PATH="$CRLF_BIN:$PATH" "$@"; }
+lib() { crlf bash -c '. "$1/mc-hook-lib.sh"; shift; "$@"' _ "$S" "$@"; }
+CJ="$T/crlf.json"; printf '{"a":["x","y"],"m":"l1\\nl2"}' > "$CJ"
+check "CR LF: the shim ends every line with CR LF (control)" [ "$(crlf jq -r '.a[]' "$CJ" | od -An -c | tr -d ' \n')" = 'x\r\ny\r\n' ]
+check "CR LF: mc_jq returns a list with no CR" [ "$(lib mc_jq -r '.a[]' "$CJ")" = $'x\ny' ]
+check "CR LF: mc_jq returns a multi-line string with no CR" [ "$(lib mc_jq -r '.m' "$CJ")" = $'l1\nl2' ]
+o="$(lib mc_jq -r -e '.a[], .missing' "$CJ" 2>/dev/null)"; rc=$?
+check "CR LF: mc_jq keeps jq's exit status (-e ending on a missing key is 1) and its lines lose the CR" [ "$rc" -eq 1 -a "$o" = $'x\ny\nnull' ]
+rc_real="$(printf '{"a":1}\n{"a":2}\n{bad' | jq -r .a >/dev/null 2>&1; echo $?)"; o="$(printf '{"a":1}\n{"a":2}\n{bad' | lib mc_jq -r .a 2>/dev/null)"; rc=$?
+check "CR LF: mc_jq keeps jq's exit status on a parse error and the lines before it lose the CR" [ "$rc_real" -ne 0 -a "$rc" -eq "$rc_real" -a "$o" = $'1\n2' ]
+check "CR LF: mc_jq passes stdin through, its lines without CR" [ "$(printf '{"s":["a","b"]}' | lib mc_jq -r '.s[]')" = $'a\nb' ]
+WT="$(mk_wt)"; mkdir -p "$WT/src" "$WT/docs" "$WT/tests"; echo s > "$WT/src/a.ts"; echo d > "$WT/docs/a.md"; echo t > "$WT/tests/a.test"
+git -C "$WT" add -A && git -C "$WT" commit -q -m layout >/dev/null 2>&1
+DISP="$(mk_disp "$WT" "$(jq -nc --arg b "$(git -C "$WT" rev-parse HEAD)" '{owns:["src","docs"],base:$b,gate:"true"}')")"; RF="$(dirname "$DISP")/ret.md"; filled "$RF"
+echo code > "$WT/src/a.ts"; echo skip > "$WT/tests/a.test"; git -C "$WT" add -A; git -C "$WT" commit -q -m 'wip: unit'
+o="$(crlf bash "$S/mc-land.sh" "$DISP" 2>&1)"
+check "CR LF: mc-land with two owns pathspecs names only the file outside them" bash -c "grep -qx -- '- outside owns: 1 (tests/a.test)' '$RF' && printf '%s' '$o' | grep -q ' outside=1\$'"
+WT="$(mk_wt)"; mkdir -p "$WT/unit" "$WT/other"; DISP="$(mk_disp "$WT" '{"scope":["unit"]}')"; filled "$(dirname "$DISP")/ret.md"
+echo dirt > "$WT/unit/y.txt"; echo dirt > "$WT/other/x.txt"
+crlf bash "$S/mc-land.sh" "$DISP" >/dev/null 2>&1
+check "CR LF: mc-land commits dirt inside the scope as the wip leftovers commit" bash -c "git -C '$WT' log -1 --format=%s | grep -qF 'wip(W-1)' && [ \"\$(git -C '$WT' show --name-only --format= HEAD)\" = unit/y.txt ] && git -C '$WT' status --porcelain | grep -q other/"
+WT="$(mk_wt)"; mkdir -p "$WT/unit" "$WT/other"; DISP="$(mk_disp "$WT" '{"scope":["unit"]}')"; filled "$(dirname "$DISP")/ret.md"; TR="$(mk_transcript 20 "$T/crlf-tr.jsonl" "$DISP")"
+echo dirt > "$WT/unit/y.txt"
+check "CR LF: stop gate with a scope blocks on dirt inside it" has "$(crlf stop "$TR")" "dirty worktree: 1 paths"
+WT="$(mk_wt)"; DISP="$(mk_disp "$WT")"; filled "$(dirname "$DISP")/ret.md"; TR="$(mk_transcript 36 "$T/crlf-tr36.jsonl" "$DISP")"; INWT="$(jq -nc --arg c "$WT" '{cwd:$c}')"
+check "CR LF: reserve allows a multi-line git commit -F - heredoc" empty "$(crlf pre_bash "$TR" "git -C $WT commit -F - <<'EOF'
+subject
+body line
+EOF" "$INWT")"
+check "CR LF: reserve still denies a non-landing command (control)" denied "$(crlf pre_bash "$TR" "pnpm test" "$INWT")"
+check "CR LF: PATH is restored, later sections run the real jq" [ "$(command -v jq)" = "$REAL_JQ" ]
+
+# --- mc-cleanup.sh (and mc-dispatch.sh --into)--------------------------------------
 WT="$(mk_wt)"
 (cd "$P" && HOME="$T/home" bash "$S/mc-dispatch.sh" --unit W-IN --agent fake --worktree "$WT" --return "$T/rin/W-IN.md" --out "$T/rin/W-IN.dispatch.json" --into main) >/dev/null
 check "mc-dispatch --into records into" jq -e '.into == "main"' "$T/rin/W-IN.dispatch.json"
@@ -713,7 +781,7 @@ check "mc-cleanup keeps both when the branch has a commit not in into" bash -c "
 
 mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
-check "mc-cleanup keeps the main working tree" bash -c "[ $rc -eq 1 ] && printf '%s' '$o' | grep -qF 'kept: main working tree: never removed' && [ -d '$REPO/.git' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
+check "mc-cleanup: the main working tree on into itself is nothing and keeps everything" bash -c "[ $rc -eq 0 ] && printf '%s' '$o' | grep -qF 'nothing: branch $INTO is $INTO itself: the unit has no worktree or branch of its own' && [ -d '$REPO/.git' ] && $(declare -f both); UWT='$UWT' REPO='$REPO' both"
 
 mk_unit; git -C "$UWT" checkout -q --detach; D="$(mk_disp "$UWT" "{\"into\":\"$INTO\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
@@ -804,7 +872,7 @@ check "mc-cleanup removes a branch named -x cleanly" bash -c "[ $rc -eq 0 ] && p
 
 mk_unit; D="$(mk_disp "$REPO" "{\"into\":\"$INTO\",\"unit\":\"a\\tb\\nc\"}")"
 o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
-check "mc-cleanup flattens a tab and newline in unit" bash -c "[ $rc -eq 1 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 1 ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 2 ] && awk -F'\t' 'NR==2 && NF==7 && \$2==\"a b c\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
+check "mc-cleanup flattens a tab and newline in unit" bash -c "[ $rc -eq 0 ] && [ \$(printf '%s\n' '$o' | wc -l) -eq 1 ] && [ \$(wc -l < '$(dirname "$D")/cleanup.tsv') -eq 2 ] && awk -F'\t' 'NR==2 && NF==7 && \$2==\"a b c\"' '$(dirname "$D")/cleanup.tsv' | grep -q ."
 
 # Each case below failed on f159e9d (refuter V3's findings), or let a wrong script pass (V3 Item 3).
 # They run in this shell (check ... eval), reading the fixture variables directly.
@@ -955,6 +1023,38 @@ jq -n --arg w "$UWT" --arg i "$INTO" '{unit:"S-1",worktree:$w,into:$i}' > "$SW/S
 echo '{"subtype":"success"}' > "$SW/x.run.json"; printf '{"unit":"S-2","worktree":"/tm' > "$SW/bad.json"
 o="$(bash "$S/mc-cleanup.sh" --sweep "$SW" 2>"$T/sweep-bad.err")"; rc=$?; e="$(cat "$T/sweep-bad.err")"
 check "mc-cleanup --sweep counts an unparseable *.json as broken and skips one without unit or worktree" eval '[ $rc -eq 2 ] && gone && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 1 removed, 0 kept, 0 nothing (1 broken, see stderr)" ] && [ "$(printf "%s\n" "$e" | grep -c .)" -eq 1 ] && has "$e" "bad.json" && hasnt "$e" "x.run.json"'
+
+# --- mc-cleanup.sh: a unit on the integration branch itself -----------------------
+# ib_unit → sets IR (main working tree on branch IB) and IW (a linked worktree on branch x with one commit of its own).
+ib_unit() {
+  IR="$(mk_wt)"; IB="$(git -C "$IR" symbolic-ref --short HEAD)"; IW="$(mktemp -d "$T/ibwt.XXXXXX")"; rmdir "$IW"
+  git -C "$IR" worktree add -q -b x "$IW" >/dev/null 2>&1
+  echo x > "$IW/x.txt"; git -C "$IW" add x.txt; git -C "$IW" commit -q -m x >/dev/null 2>&1
+}
+ib_both() { [ -d "$IW" ] && git -C "$IR" show-ref -q --verify refs/heads/x; }
+IBR="branch x is x itself: the unit has no worktree or branch of its own"
+
+ib_unit; D="$(mk_disp "$IW" '{"into":"x"}')"; R="$(dirname "$D")/cleanup.tsv"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: a linked worktree on the into branch itself is nothing, exit 0, worktree and branch stay, one nothing row" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 nothing: $IBR" ] && ib_both && [ "$(wc -l < "$R")" -eq 2 ] && awk -F"\t" "NR==2 && \$3==\"nothing\" && \$4==\"x\"" "$R" | grep -q .'
+
+ib_unit; D="$(mk_disp "$IR" "{\"into\":\"$IB\"}")"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: the main working tree on the into branch itself is nothing, exit 0" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 nothing: branch $IB is $IB itself: the unit has no worktree or branch of its own" ] && [ -d "$IR/.git" ]'
+
+IR="$(mk_wt)"; git -C "$IR" branch y; git -C "$IR" checkout -q -b m; echo m > "$IR/m.txt"; git -C "$IR" add m.txt; git -C "$IR" commit -q -m m >/dev/null 2>&1
+D="$(mk_disp "$IR" '{"into":"y"}')"
+o="$(bash "$S/mc-cleanup.sh" "$D")"; rc=$?
+check "mc-cleanup: the main working tree on another branch than into is still kept" eval '[ $rc -eq 1 ] && has "$o" "W-1 kept: main working tree: never removed" && git -C "$IR" show-ref -q --verify refs/heads/m'
+
+SW="$T/ib-sweep"; mkdir -p "$SW"; ib_unit
+jq -n --arg w "$IW" '{unit:"S-1",worktree:$w,into:"x"}' > "$SW/S-1.dispatch.json"
+o="$(bash "$S/mc-cleanup.sh" --sweep "$SW")"; rc=$?
+check "mc-cleanup --sweep over a unit on the into branch itself is clean: exit 0, 1 nothing, 0 kept" eval '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$o" | tail -1)" = "mc-cleanup: sweep: 0 removed, 0 kept, 1 nothing" ] && ib_both'
+
+ib_unit; D="$(mk_disp "$IW" '{"into":"x"}')"
+o="$(bash "$S/mc-cleanup.sh" --dry-run "$D")"; rc=$?
+check "mc-cleanup --dry-run on a unit on the into branch itself prints would-nothing and writes no row" eval '[ $rc -eq 0 ] && [ "$o" = "mc-cleanup: W-1 would-nothing: $IBR" ] && [ ! -e "$(dirname "$D")/cleanup.tsv" ] && ib_both'
 
 echo "passed $PASS failed $FAIL"
 [ "$FAIL" -eq 0 ]

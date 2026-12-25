@@ -63,7 +63,7 @@ ck() {
 judge() {
   local disp="$1" wt landing top main b_into into_ref head
   result="" detail="" reason="" branch="" tip="" into="" unit="" err=""
-  f() { jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$disp" 2>/dev/null; }
+  f() { mc_jq -r --arg f "$1" '.[$f] // empty | if type == "array" then .[] else . end' "$disp" 2>/dev/null; }
   [ -f "$disp" ] || { err="no dispatch file: $disp"; return 2; }
   jq -e 'type == "object"' "$disp" >/dev/null 2>&1 || { err="dispatch is not a JSON object: $disp"; return 2; }
   unit="$(f unit)"; wt="$(f worktree)"; landing="$(f landing)"
@@ -129,13 +129,15 @@ $usage"; return 2; }
   b_into="$(git -C "$main" rev-parse -q --verify "$into_ref^{commit}" 2>/dev/null)" \
     || { err="into does not resolve to a commit in $main: $into"; return 2; }
 
+  # A unit that worked on the integration branch itself has nothing of its own
+  # to remove or lose, even in the main working tree.
+  if [ -n "$branch" ] && [ "refs/heads/$branch" = "$into_ref" ]; then
+    result=nothing reason="branch $branch is $into itself: the unit has no worktree or branch of its own"; return 0
+  fi
   # d. Reasons to keep, in order.
   result=kept
   if [ "$gitdir" = "$main" ]; then reason="main working tree: never removed"; return 1; fi
   if [ -z "$branch" ]; then reason="detached HEAD: no branch to judge"; return 1; fi
-  if [ "refs/heads/$branch" = "$into_ref" ]; then
-    reason="branch $branch is $into itself"; return 1
-  fi
   # The clean checks: plain `git status` misses all but b, and `git worktree
   # remove` without --force deletes what it misses.
   local n op gp tag file idx mode obj
